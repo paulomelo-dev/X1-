@@ -10,8 +10,7 @@ button{cursor:pointer;font-weight:700}button.on,button.pr{background:var(--ac);c
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>*{flex:1;min-width:120px}.sm{flex:0 0 auto;min-width:0}.tb{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-top:1px solid var(--bd);text-align:left;white-space:nowrap}th{color:var(--mu);font-size:12px;border:0}
 .br{display:flex;gap:16px;overflow-x:auto}.rd{display:flex;flex-direction:column;gap:10px;min-width:210px}.mt{border:1px solid var(--bd);border-radius:8px;padding:8px}.mt input{width:52px;min-height:36px;padding:4px 8px}
 </style></head><body><main><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px"><h1 style="margin:0">Arena X1</h1><button id="lt" onclick="setLay()">Ver modo celular</button></div><div id="app" class="m">Carregando… abra pelo link e faça login.</div></main>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script>
-const SB_URL='https://ltgixskxfaubynguomkh.supabase.co='sb_publishable_EeS2klSGoxMvXz7VmaZFQw_Fzh1fUEf';
+<script>window.onerror=function(m){var a=document.getElementById('app');if(a){a.className='';a.textContent='Erro no site: '+m}}</script><script src="config.js"></script><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.111.0/dist/umd/supabase.js"></script><script>
 const E=['Ferro','Bronze','Prata','Ouro','Platina','Esmeralda','Diamante','Mestre+'],DV=[4,4,3,3,2,2,1,1],DN={4:'Ferro–Bronze',3:'Prata–Ouro',2:'Platina–Esmeralda',1:'Diamante+'};
 const $=s=>document.getElementById(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let cf='',sb,me=null,sess=null,own=false,P={},T={},S={},C={},vp=null,tab='rank',dv=4,msg='';
@@ -83,7 +82,7 @@ const vApi=a=>W(async()=>{msg='';const r=await fetch('/api/riot',{method:'POST',
 const setV=m=>W(async()=>{const r=await sb.from('settings').upsert({key:'verify',value:{mode:m}});if(r.error)throw r.error;await load()});
 const pixBox=t=>(t.qr?`<div><img alt="QR Code Pix" src="${esc(t.qr)}" width="200" height="200" style="background:#fff;padding:6px;border-radius:8px"></div>`:'')+(t.pix?`<div class="row"><code style="word-break:break-all">${esc(t.pix)}</code><button class="sm" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.textContent)">Copiar chave</button></div>`:'');
 let qrD='';const qrPick=i=>{const f=i.files[0];if(!f)return;const im=new Image();im.onload=()=>{const c=document.createElement('canvas'),k=Math.min(1,400/Math.max(im.width,im.height));c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);qrD=c.toDataURL('image/png')};im.src=URL.createObjectURL(f)};
-(async()=>{try{applyLay();if(SB_URL.startsWith('COLE')){$('app').textContent='Configure SB_URL e SB_KEY no topo do arquivo index.html.';return}
+(async()=>{try{applyLay();if(typeof SB_URL=='undefined'||SB_URL.startsWith('COLE')){$('app').textContent='Configure o arquivo config.js com a URL e a chave do Supabase.';return}
 sb=supabase.createClient(SB_URL,SB_KEY);const {data}=await sb.auth.getSession();sess=data.session;me=sess?.user?.id||null;
 sb.auth.onAuthStateChange((_e,x)=>{sess=x;me=x?.user?.id||null;load()});await load();setInterval(load,8000)}catch(e){$('app').textContent='Erro: '+(e.message||e)}})();
 </script></body></html>
