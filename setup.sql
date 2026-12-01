@@ -21,3 +21,16 @@ create policy s_sel on settings for select to anon,authenticated using(true);
 create policy s_all on settings for all to authenticated using(is_admin()) with check(is_admin());
 -- DEPOIS de criar sua conta no app, rode esta linha trocando o e-mail:
 -- insert into profiles(id,riot,elo,is_admin) select id,'Admin#BR1','Ouro',true from auth.users where email='SEU@EMAIL.COM' on conflict(id) do update set is_admin=true;
+
+-- DESAFIOS ENTRE JOGADORES (se você já rodou o setup antes, rode só este bloco):
+create table if not exists challenges(id text primary key,data jsonb not null,created_at timestamptz default now());
+alter table challenges enable row level security;
+create policy c_sel on challenges for select to anon,authenticated using(true);
+create policy c_ins on challenges for insert to authenticated with check((data->>'from')=auth.uid()::text);
+create policy c_upd on challenges for update to authenticated using((data->>'to')=auth.uid()::text or is_admin());
+create policy c_del on challenges for delete to authenticated using(is_admin());
+
+-- SÓ E-MAILS REAIS DE PROVEDORES CONHECIDOS (rode este bloco também):
+create or replace function check_email() returns trigger language plpgsql as $$
+begin if new.email !~* '@(gmail\.com|hotmail\.com(\.br)?|outlook\.com(\.br)?|live\.com|yahoo\.com(\.br)?|icloud\.com|uol\.com\.br|bol\.com\.br|terra\.com\.br|msn\.com)$' then raise exception 'Use um e-mail Gmail, Hotmail, Outlook ou Yahoo.'; end if; return new; end $$;
+create trigger check_email before insert on auth.users for each row execute function check_email();
