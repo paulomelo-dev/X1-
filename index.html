@@ -11,7 +11,7 @@ button{cursor:pointer;font-weight:700}button.on,button.pr{background:var(--ac);c
 .br{display:flex;gap:16px;overflow-x:auto}.rd{display:flex;flex-direction:column;gap:10px;min-width:210px}.mt{border:1px solid var(--bd);border-radius:8px;padding:8px}.mt input{width:52px;min-height:36px;padding:4px 8px}
 </style></head><body><main><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px"><h1 style="margin:0">Arena X1</h1><button id="lt" onclick="setLay()">Ver modo celular</button></div><div id="app" class="m">Carregando… abra pelo link e faça login.</div></main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script>
-const SB_URL='https://ltgixskxfaubynguomkh.supabase.co';
+const SB_URL='https://ltgixskxfaubynguomkh.supabase.co='sb_publishable_EeS2klSGoxMvXz7VmaZFQw_Fzh1fUEf';
 const E=['Ferro','Bronze','Prata','Ouro','Platina','Esmeralda','Diamante','Mestre+'],DV=[4,4,3,3,2,2,1,1],DN={4:'Ferro–Bronze',3:'Prata–Ouro',2:'Platina–Esmeralda',1:'Diamante+'};
 const $=s=>document.getElementById(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let cf='',sb,me=null,sess=null,own=false,P={},T={},S={},C={},vp=null,tab='rank',dv=4,msg='';
