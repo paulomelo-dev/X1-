@@ -133,7 +133,8 @@ let qrD='';const qrPick=i=>{const f=i.files[0];if(!f)return;const im=new Image()
 const goHJ=()=>{const e=document.getElementById('como-jogar');if(e)e.scrollIntoView({behavior:'smooth'})};
 (async()=>{try{applyLay();applyTh();if(typeof SB_URL=='undefined'||SB_URL.startsWith('COLE')){$('app').textContent='Configure o arquivo config.js com a URL e a chave do Supabase.';return}
 sb=supabase.createClient(SB_URL,SB_KEY);const {data}=await sb.auth.getSession();sess=data.session;me=sess?.user?.id||null;
-sb.auth.onAuthStateChange((_e,x)=>{sess=x;me=x?.user?.id||null;if(_e=='PASSWORD_RECOVERY'){rec=true;tab='conta'}load()});try{var hp=location.hash.replace(/^#\/?/,'').split('/');if(hp[0]&&['home','rank','camp','hall','perfil','conta','des','jog','torn','adm'].includes(hp[0]))tab=hp[0];if(tab=='torn'&&hp[1])tid=decodeURIComponent(hp[1]);if(tab=='jog'&&hp[1])vp=decodeURIComponent(hp[1])}catch(e){}await load();setInterval(load,8000)}catch(e){$('app').textContent='Erro: '+(e.message||e)}})();
+sb.auth.onAuthStateChange((_e,x)=>{sess=x;me=x?.user?.id||null;if(_e=='PASSWORD_RECOVERY'){rec=true;tab='conta'}load()});
+try{if(location.hash.indexOf('type=recovery')>=0){rec=true;tab='conta'}}catch(e){}try{var hp=location.hash.replace(/^#\/?/,'').split('/');if(hp[0]&&['home','rank','camp','hall','perfil','conta','des','jog','torn','adm'].includes(hp[0]))tab=hp[0];if(tab=='torn'&&hp[1])tid=decodeURIComponent(hp[1]);if(tab=='jog'&&hp[1])vp=decodeURIComponent(hp[1])}catch(e){}await load();setInterval(load,8000)}catch(e){$('app').textContent='Erro: '+(e.message||e)}})();
 
 /* Neve de Natal — efeito leve, temporário (remover após o Natal). */
 (function(){var cv=document.getElementById('snow');if(!cv||matchMedia('(prefers-reduced-motion: reduce)').matches)return;var cx=cv.getContext('2d'),F=[],W,H;
