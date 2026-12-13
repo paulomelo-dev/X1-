@@ -1,0 +1,209 @@
+// Resultado automático de campeonato — Caverna League.
+//
+// COMO FUNCIONA:
+// - O jogador informa o placar + print da tela final (action=report).
+// - O adversário confirma (confirm) ou contesta (contest) em até 10 min.
+// - Se o prazo passar sem contestação, qualquer visitante logado dispara
+//   action=tick e o resultado vale sozinho (silêncio = confirmação).
+// - Contestou? Só o admin resolve (admin_apply / admin_reject), olhando o print.
+// - Check-in: cada jogador confirma presença (checkin). Se passar 15 min do
+//   confronto pronto e só um tiver confirmado, o outro perde por W.O. (tick).
+//
+// SEGURANÇA:
+// - Toda ação exige o token de login do Supabase; o servidor descobre quem é
+//   o jogador pelo token, nunca pelo que o navegador afirma.
+// - Só os dois jogadores do confronto podem informar/confirmar/contestar.
+// - Pontos, chaveamento e campeão são calculados AQUI, no servidor.
+// - A chave secreta (SUPABASE_SERVICE_KEY) fica só nas variáveis de ambiente
+//   da Vercel. NUNCA coloque ela no site nem no GitHub.
+//
+// ATIVAÇÃO (uma vez): Vercel → projeto → Settings → Environment Variables →
+// SUPABASE_URL = https://ltgixskxfaubynguomkh.supabase.co
+// SUPABASE_SERVICE_KEY = chave service_role (Supabase → Settings → API)
+// Depois: Redeploy. O bucket de prints é criado sozinho no primeiro envio.
+const SU = process.env.SUPABASE_URL, SK = process.env.SUPABASE_SERVICE_KEY;
+const CONFIRM_MS = 10 * 60 * 1000; // prazo p/ confirmar/contestar
+const WO_MS = 15 * 60 * 1000;      // prazo p/ check-in antes do W.O.
+const E = ['Ferro','Bronze','Prata','Ouro','Platina','Esmeralda','Diamante','Mestre+'];
+const DV = [4,4,3,3,2,2,1,1];
+const dOf = p => (p && p.dv) || DV[E.indexOf(p && p.elo)] || 4;
+const pt = (p, d) => (p && p.pts && p.pts[d]) || 1000;
+const H = { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' };
+
+const getT = async id => {
+  const r = await fetch(`${SU}/rest/v1/tournaments?id=eq.${encodeURIComponent(id)}&select=data`, { headers: H });
+  const j = await r.json();
+  return j && j[0] ? j[0].data : null;
+};
+const getP = async id => {
+  const r = await fetch(`${SU}/rest/v1/profiles?id=eq.${encodeURIComponent(id)}&select=*`, { headers: H });
+  const j = await r.json();
+  return j && j[0] ? j[0] : null;
+};
+const saveT = (id, t) => fetch(`${SU}/rest/v1/tournaments?id=eq.${encodeURIComponent(id)}`, {
+  method: 'PATCH', headers: H, body: JSON.stringify({ data: t })
+});
+const patchP = (id, o) => fetch(`${SU}/rest/v1/profiles?id=eq.${encodeURIComponent(id)}`, {
+  method: 'PATCH', headers: H, body: JSON.stringify(o)
+});
+
+// Aplica o resultado igual ao botão manual do Admin: pontos Elo (K=32),
+// avança o vencedor na chave, coroa o campeão na final.
+async function applyResult(tid, t, k, sa, sb) {
+  const m = t.m[k];
+  if (!m || m.w || !m.a || !m.b) return null;
+  const R = Math.max(...t.m.map(x => x.r));
+  m.sa = sa; m.sb = sb; m.w = sa > sb ? m.a : m.b;
+  const lo = sa > sb ? m.b : m.a;
+  const pa = await getP(m.w), pb = await getP(lo);
+  if (pa && pb) {
+    const da = t.div || dOf(pa), db = t.div || dOf(pb);
+    const ra = pt(pa, da), rb = pt(pb, db);
+    const ea = 1 / (1 + 10 ** ((rb - ra) / 400));
+    const nA = Math.round(ra + 32 * (1 - ea));
+    const nB = Math.max(0, Math.round(rb - 32 * (1 - ea)));
+    m.dW = nA - ra; m.dL = nB - rb;
+    const upW = { w: (pa.w || 0) + 1, pts: { ...(pa.pts || {}), [da]: nA } };
+    if (m.r == R) upW.titles = (pa.titles || 0) + 1;
+    await patchP(m.w, upW);
+    await patchP(lo, { l: (pb.l || 0) + 1, pts: { ...(pb.pts || {}), [db]: nB } });
+  }
+  if (t.reports) delete t.reports[k];
+  if (m.r == R) { t.status = 'done'; t.champ = m.w; t.end = Date.now(); }
+  else {
+    const nx = t.m.find(y => y.r == m.r + 1 && y.i == (m.i >> 1));
+    if (nx) {
+      nx[m.i % 2 ? 'b' : 'a'] = m.w;
+      if (nx.a && nx.b && !nx.readyAt) nx.readyAt = Date.now();
+    }
+  }
+  await saveT(tid, t);
+  return { tid, k, champ: m.r == R };
+}
+
+async function uploadPrint(tid, k, b64) {
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length < 1000 || buf.length > 3 * 1024 * 1024) throw new Error('Print inválido ou muito grande.');
+  // cria o bucket na primeira vez (ignora erro se já existir)
+  await fetch(`${SU}/storage/v1/bucket`, {
+    method: 'POST', headers: H,
+    body: JSON.stringify({ id: 'prints', name: 'prints', public: true })
+  }).catch(() => {});
+  const path = `${tid}-${k}-${Date.now()}.jpg`;
+  const r = await fetch(`${SU}/storage/v1/object/prints/${path}`, {
+    method: 'POST',
+    headers: { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'image/jpeg', 'x-upsert': 'true' },
+    body: buf
+  });
+  if (!r.ok) throw new Error('Falha ao guardar o print (' + r.status + ').');
+  return `${SU}/storage/v1/object/public/prints/${path}`;
+}
+
+module.exports = async (req, res) => {
+  try {
+    if (!SU || !SK) return res.status(501).json({ error: 'Resultado automático ainda não configurado na Vercel (SUPABASE_URL / SUPABASE_SERVICE_KEY).' });
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Método inválido' });
+    const tk = (req.headers.authorization || '').replace('Bearer ', '');
+    const ur = await fetch(SU + '/auth/v1/user', { headers: { apikey: SK, Authorization: 'Bearer ' + tk } });
+    if (!ur.ok) return res.status(401).json({ error: 'Faça login novamente.' });
+    const uid = (await ur.json()).id;
+    const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+    const act = b.action;
+
+    // tick: aplica prazos vencidos (confirmação e W.O.) nos campeonatos em andamento
+    if (act === 'tick') {
+      const r = await fetch(`${SU}/rest/v1/tournaments?select=id,data`, { headers: H });
+      const rows = await r.json();
+      const applied = [];
+      for (const row of rows || []) {
+        const t = row.data;
+        if (!t || t.status !== 'run' || !t.m) continue;
+        for (let k = 0; k < t.m.length; k++) {
+          const m = t.m[k];
+          if (!m.a || !m.b || m.w) continue;
+          const rep = t.reports && t.reports[k];
+          const R = Math.max(...t.m.map(x => x.r));
+          const need = (((m.r == R ? t.fmd : t.md) >> 1) + 1);
+          if (rep && rep.st === 'pend' && Date.now() - rep.at > CONFIRM_MS) {
+            const a = await applyResult(row.id, t, k, rep.sa, rep.sb);
+            if (a) applied.push(a);
+          } else if (!rep && m.readyAt && Date.now() - m.readyAt > WO_MS) {
+            const ck = (t.checkins && t.checkins[k]) || {};
+            const aIn = !!ck[m.a], bIn = !!ck[m.b];
+            if (aIn !== bIn) { // só um apareceu: W.O. pro outro
+              const a = await applyResult(row.id, t, k, aIn ? need : 0, aIn ? 0 : need);
+              if (a) applied.push({ ...a, wo: true });
+            }
+          }
+        }
+      }
+      return res.json({ ok: true, applied });
+    }
+
+    const tid = String(b.tid || ''), k = +b.k;
+    const t = await getT(tid);
+    if (!t || !t.m || !t.m[k]) return res.status(404).json({ error: 'Campeonato ou confronto não encontrado.' });
+    const m = t.m[k];
+    const R = Math.max(...t.m.map(x => x.r));
+    const need = (((m.r == R ? t.fmd : t.md) >> 1) + 1);
+    const isPlayer = uid === m.a || uid === m.b;
+    t.reports = t.reports || {};
+    const rep = t.reports[k];
+
+    if (act === 'checkin') {
+      if (!isPlayer) return res.status(403).json({ error: 'Só os jogadores do confronto fazem check-in.' });
+      if (m.w) return res.status(400).json({ error: 'Confronto já encerrado.' });
+      t.checkins = t.checkins || {};
+      t.checkins[k] = t.checkins[k] || {};
+      t.checkins[k][uid] = Date.now();
+      await saveT(tid, t);
+      return res.json({ ok: true });
+    }
+
+    if (act === 'report') {
+      if (!isPlayer) return res.status(403).json({ error: 'Só os jogadores do confronto informam o resultado.' });
+      if (m.w) return res.status(400).json({ error: 'Confronto já encerrado.' });
+      if (!m.a || !m.b) return res.status(400).json({ error: 'Confronto ainda não está pronto.' });
+      if (rep) return res.status(400).json({ error: rep.by === uid ? 'Você já informou este resultado — aguardando o adversário.' : 'O adversário já informou o resultado — confirme ou conteste.' });
+      const sa = +b.sa, sb = +b.sb;
+      if (Math.max(sa, sb) !== need || Math.min(sa, sb) >= need || sa < 0 || sb < 0)
+        return res.status(400).json({ error: 'Placar inválido: o vencedor precisa de ' + need + ' vitória(s).' });
+      if (!b.print) return res.status(400).json({ error: 'Anexe o print da tela final da partida.' });
+      const url = await uploadPrint(tid, k, String(b.print));
+      t.reports[k] = { by: uid, sa, sb, print: url, at: Date.now(), st: 'pend' };
+      await saveT(tid, t);
+      return res.json({ ok: true });
+    }
+
+    if (act === 'confirm' || act === 'contest') {
+      if (!rep || rep.st !== 'pend') return res.status(400).json({ error: 'Não há resultado aguardando confirmação.' });
+      if (!isPlayer || rep.by === uid) return res.status(403).json({ error: 'Só o adversário confirma ou contesta.' });
+      if (act === 'contest') {
+        rep.st = 'contest';
+        await saveT(tid, t);
+        return res.json({ ok: true, contested: true });
+      }
+      const a = await applyResult(tid, t, k, rep.sa, rep.sb);
+      return res.json({ ok: true, applied: a ? [a] : [] });
+    }
+
+    if (act === 'admin_apply' || act === 'admin_reject') {
+      const me = await getP(uid);
+      if (!me || !me.is_admin) return res.status(403).json({ error: 'Só o organizador resolve contestação.' });
+      if (act === 'admin_reject') {
+        delete t.reports[k];
+        await saveT(tid, t);
+        return res.json({ ok: true });
+      }
+      const sa = +b.sa, sb = +b.sb;
+      if (Math.max(sa, sb) !== need || Math.min(sa, sb) >= need)
+        return res.status(400).json({ error: 'Placar inválido: o vencedor precisa de ' + need + ' vitória(s).' });
+      const a = await applyResult(tid, t, k, sa, sb);
+      return res.json({ ok: true, applied: a ? [a] : [] });
+    }
+
+    res.status(400).json({ error: 'Ação inválida' });
+  } catch (e) {
+    res.status(502).json({ error: 'Erro no resultado automático: ' + e.message });
+  }
+};
