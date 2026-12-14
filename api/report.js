@@ -1,7 +1,8 @@
 // Resultado automático de campeonato — Caverna League.
 //
 // COMO FUNCIONA:
-// - O jogador informa o placar + print da tela final (action=report).
+// - O jogador informa o placar + print (X1: placar Tab antes de sair;
+//   5v5: tela final) (action=report).
 // - O adversário confirma (confirm) ou contesta (contest) em até 10 min.
 // - Se o prazo passar sem contestação, qualquer visitante logado dispara
 //   action=tick e o resultado vale sozinho (silêncio = confirmação).
@@ -214,7 +215,7 @@ module.exports = async (req, res) => {
       const sa = +b.sa, sb = +b.sb;
       if (Math.max(sa, sb) !== need || Math.min(sa, sb) >= need || sa < 0 || sb < 0)
         return res.status(400).json({ error: 'Placar inválido: o vencedor precisa de ' + need + ' vitória(s).' });
-      if (!b.print) return res.status(400).json({ error: 'Anexe o print da tela final da partida.' });
+      if (!b.print) return res.status(400).json({ error: 'Anexe o print da partida (X1: placar com Tab antes de sair; 5v5: tela final).' });
       const url = await uploadPrint(tid, k, String(b.print));
       t.reports[k] = { by: side, sa, sb, print: url, at: Date.now(), st: 'pend' };
       await saveT(tid, t);
