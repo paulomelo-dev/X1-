@@ -34,3 +34,17 @@ create policy c_del on challenges for delete to authenticated using(is_admin());
 create or replace function check_email() returns trigger language plpgsql as $$
 begin if new.email !~* '@(gmail\.com|hotmail\.com(\.br)?|outlook\.com(\.br)?|live\.com|yahoo\.com(\.br)?|icloud\.com|uol\.com\.br|bol\.com\.br|terra\.com\.br|msn\.com)$' then raise exception 'Use um e-mail Gmail, Hotmail, Outlook ou Yahoo.'; end if; return new; end $$;
 create trigger check_email before insert on auth.users for each row execute function check_email();
+
+-- TIMES 5v5 (rode só este bloco no SQL Editor do Supabase):
+create table if not exists teams(id text primary key,data jsonb not null,created_at timestamptz default now());
+alter table teams enable row level security;
+drop policy if exists tm_sel on teams;
+drop policy if exists tm_ins on teams;
+drop policy if exists tm_upd on teams;
+drop policy if exists tm_del on teams;
+create policy tm_sel on teams for select to anon,authenticated using(true);
+create policy tm_ins on teams for insert to authenticated with check(is_admin());
+create policy tm_upd on teams for update to authenticated using(is_admin()) with check(is_admin());
+create policy tm_del on teams for delete to authenticated using(is_admin());
+-- Leitura pública; escrita direta só admin. Criar/convidar/inscrever passa
+-- pela API (api/team.js) com a service key, que valida capitão e elenco.
