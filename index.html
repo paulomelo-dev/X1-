@@ -24,7 +24,9 @@ const riotErr=()=>'Riot ID inválido. Use o formato Nome#TAG — ex.: Nome#BR1. 
 const wr=p=>{const w=p.w||0,l=p.l||0,t=w+l;return t?Math.round(w/t*100)+'% vit.':'—'};
 const rk=d=>Object.entries(P).filter(([,p])=>dOf(p)==d||(p.pts&&p.pts[d])).sort((a,b)=>pt(b[1],d)-pt(a[1],d)||(b[1].w||0)-(a[1].w||0));
 const okT=(id,t)=>{const p=P[id];if(!p)return false;const d=t.div||0,h=dOf(p);if(!d||d==h)return true;if(d>=h)return false;const r=rk(d+1);return r.length>0&&r[0][0]==id&&(p.w||0)>0&&(d+1==h||!!(p.pts&&p.pts[d+1]))};
-const nm=id=>id?esc((P[id]||{}).riot||'?'):'—',PD=id=>sh('profiles',id),TD=id=>sh('tournaments',id);
+const tagOf=id=>{const e=Object.values(TM).find(x=>(x.members||[]).includes(id));return e?'['+e.tag+'] ':''};
+const nmRaw=id=>id?esc((P[id]||{}).riot||'?'):'—';
+const nm=id=>id?esc(tagOf(id)+((P[id]||{}).riot||'?')):'—',PD=id=>sh('profiles',id),TD=id=>sh('tournaments',id);
 const tmNm=id=>id?esc(TM[id]?'['+TM[id].tag+'] '+TM[id].name:'Time ?'):'—';
 const nmM=(t,id)=>t&&t.mode=='5v5'?tmNm(id):nm(id);
 const myTeam=()=>Object.entries(TM).find(([,x])=>me&&(x.members||[]).includes(me))||null;
@@ -35,7 +37,7 @@ const DC_GUILD='1575936109450494042',SITE='https://cavernaleague.vercel.app/';
 const DC_HALL_CH='1578520883469746246';
 const dcHallCh=()=>((S.discord||{}).hallCh||DC_HALL_CH).replace(/\D/g,'');
 const dcHallUrl=()=>{const c=dcHallCh();return c?'https://discord.com/channels/'+DC_GUILD+'/'+c:''};
-const nmT=id=>id?((P[id]||{}).riot||'?'):'—';
+const nmT=id=>id?(tagOf(id)+((P[id]||{}).riot||'?')):'—';
 const tmNmT=id=>id?(TM[id]?'['+TM[id].tag+'] '+TM[id].name:'Time ?'):'—';
 const nmMT=(t,id)=>t&&t.mode=='5v5'?tmNmT(id):nmT(id);
 const dcPtsT=(w,l)=>tmNmT(w)+' '+((TM[w]||{}).pts||1000)+' pts · '+tmNmT(l)+' '+((TM[l]||{}).pts||1000)+' pts';
@@ -109,7 +111,7 @@ function vMeuTime(){
   }else{
     const[id,x]=mt,cap=x.cap==me;
     h+=`<div style="margin-top:6px"><span class="b" style="font-size:18px">[${esc(x.tag)}] ${esc(x.name)}</span> <span class="t b">${x.pts||1000} pts</span> <span class="m">· ${lvl(x.pts||1000)} · ${x.w||0} vit. · ${x.l||0} der. · ${x.titles||0} título(s) · elenco ${(x.members||[]).length}/7</span></div>`;
-    h+=(x.members||[]).map(u=>`<div class="row" style="margin-top:6px"><span>${x.cap==u?'👑 ':''}${nm(u)}${x.cap==u?' <span class="m">(capitão)</span>':''}</span>${cap&&u!=me?`<button class="sm" onclick="teamConfirm('cap${u}','transfer',{teamId:'${id}',userId:'${u}'},'👑 Capitania passada! Agora é ele quem inscreve o time, faz check-in e informa resultado.','Clique de novo para passar a capitania pra esse jogador.')">${cf=='cap'+u?'Confirmar capitania':'👑 Passar capitania'}</button><button class="sm" onclick="teamConfirm('rm${u}','remove',{teamId:'${id}',userId:'${u}'},'Jogador removido do time.','Clique de novo em Remover para tirar esse jogador do time.')">${cf=='rm'+u?'Confirmar remover':'Remover'}</button>`:''}</div>`).join('');
+    h+=(x.members||[]).map(u=>`<div class="row" style="margin-top:6px"><span>${x.cap==u?'👑 ':''}${nmRaw(u)}${x.cap==u?' <span class="m">(capitão)</span>':''}</span>${cap&&u!=me?`<button class="sm" onclick="teamConfirm('cap${u}','transfer',{teamId:'${id}',userId:'${u}'},'👑 Capitania passada! Agora é ele quem inscreve o time, faz check-in e informa resultado.','Clique de novo para passar a capitania pra esse jogador.')">${cf=='cap'+u?'Confirmar capitania':'👑 Passar capitania'}</button><button class="sm" onclick="teamConfirm('rm${u}','remove',{teamId:'${id}',userId:'${u}'},'Jogador removido do time.','Clique de novo em Remover para tirar esse jogador do time.')">${cf=='rm'+u?'Confirmar remover':'Remover'}</button>`:''}</div>`).join('');
     if((x.invites||[]).length)h+=`<div class="m" style="margin-top:8px">Convites pendentes: ${x.invites.map(u=>nm(u)).join(', ')}</div>`;
     if(cap)h+=`<div class="row" style="margin-top:10px;align-items:flex-end"><div style="flex:2;min-width:180px"><label class="m">Convidar por Riot ID</label><input id="tmInvite" placeholder="Nome#BR1"></div><button class="pr" onclick="teamInvite('${id}')">Convidar</button></div><div style="margin-top:10px"><button class="sm" onclick="teamConfirm('deltm','delete',{teamId:'${id}'},'Time excluído.','Clique de novo para EXCLUIR o time (some o ranking dele).')">${cf=='deltm'?'Confirmar excluir time':'Excluir time'}</button></div>`;
     else h+=`<div style="margin-top:10px"><button class="sm" onclick="teamConfirm('leavetm','leave',{teamId:'${id}'},'Você saiu do time.','Clique de novo para sair do time.')">${cf=='leavetm'?'Confirmar sair':'Sair do time'}</button></div>`;
@@ -124,7 +126,7 @@ function vRankTimes(){
 function vTime(){
   const x=TM[vt];if(!x)return '<div class="c">Time não encontrado.</div><button class="sm" onclick="tab=\'rank\';draw()">← Voltar ao ranking</button>';
   const hist=Object.values(T).filter(t=>t.mode=='5v5'&&t.m).flatMap(t=>(t.m||[]).filter(m=>m.w&&(m.a==vt||m.b==vt)).map(m=>({t,m}))).slice(-10).reverse();
-  return `<div class="c"><button class="sm" onclick="tab='rank';draw()">← Voltar</button><div class="b" style="font-size:24px;margin-top:8px">[${esc(x.tag)}] ${esc(x.name)}</div><div class="m">${lvl(x.pts||1000)} · ${x.pts||1000} pts · ${x.w||0} vit. · ${x.l||0} der. · ${x.titles||0} título(s)</div><div class="b" style="margin-top:12px">Elenco (${(x.members||[]).length}/7)</div>${(x.members||[]).map(u=>`<div style="margin-top:4px">${x.cap==u?'👑 ':''}${nm(u)}${x.cap==u?' <span class="m">(capitão)</span>':''} <span class="m">· ${esc((P[u]||{}).elo||'')}</span></div>`).join('')}${hist.length?`<div class="b" style="margin-top:12px">Últimos jogos</div>`+hist.map(({t,m})=>`<div class="m" style="margin-top:4px">${m.w==vt?'✅ Vitória':'❌ Derrota'} vs ${tmNm(m.a==vt?m.b:m.a)} · ${m.a==vt?m.sa+'–'+m.sb:m.sb+'–'+m.sa} · ${esc(t.name)}</div>`).join(''):''}</div>`;
+  return `<div class="c"><button class="sm" onclick="tab='rank';draw()">← Voltar</button><div class="b" style="font-size:24px;margin-top:8px">[${esc(x.tag)}] ${esc(x.name)}</div><div class="m">${lvl(x.pts||1000)} · ${x.pts||1000} pts · ${x.w||0} vit. · ${x.l||0} der. · ${x.titles||0} título(s)</div><div class="b" style="margin-top:12px">Elenco (${(x.members||[]).length}/7)</div>${(x.members||[]).map(u=>`<div style="margin-top:4px">${x.cap==u?'👑 ':''}${nmRaw(u)}${x.cap==u?' <span class="m">(capitão)</span>':''} <span class="m">· ${esc((P[u]||{}).elo||'')}</span></div>`).join('')}${hist.length?`<div class="b" style="margin-top:12px">Últimos jogos</div>`+hist.map(({t,m})=>`<div class="m" style="margin-top:4px">${m.w==vt?'✅ Vitória':'❌ Derrota'} vs ${tmNm(m.a==vt?m.b:m.a)} · ${m.a==vt?m.sa+'–'+m.sb:m.sb+'–'+m.sa} · ${esc(t.name)}</div>`).join(''):''}</div>`;
 }
 const campChips=()=>`<div class="chips">${[['all','Todos'],['x1','X1'],['5v5','5v5 · Times']].map(([k,v])=>`<button class="${campF==k?'on':''}" onclick="campF='${k}';draw()">${v}</button>`).join('')}</div>`;
 function teamJoinBtn(id,t,mt){
