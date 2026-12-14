@@ -19,7 +19,7 @@ const H = { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'applicat
 const rows = async path => {
   const r = await fetch(SU + '/rest/v1/' + path, { headers: H });
   const j = await r.json().catch(() => null);
-  if (!r.ok) throw new Error('Banco indisponível (' + r.status + '). A tabela teams já foi criada no Supabase?');
+  if (!r.ok) throw new Error('Banco indisponível (' + r.status + (j && j.message ? ': ' + j.message : '') + ').');
   return j || [];
 };
 const allTeams = async () => {

@@ -50,3 +50,7 @@ create policy tm_del on teams for delete to authenticated using(is_admin());
 -- pela API (api/team.js) com a service key, que valida capitão e elenco.
 grant select on teams to anon, authenticated;
 grant select, insert, update, delete on teams to service_role;
+
+-- ACESSOS DAS TABELAS (rode este bloco também; sem ele a API recebe 403):
+grant select on profiles, tournaments, settings, challenges, teams to anon, authenticated;
+grant select, insert, update, delete on profiles, tournaments, settings, challenges, teams to service_role;
