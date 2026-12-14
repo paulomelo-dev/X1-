@@ -75,6 +75,8 @@ async function applyResult(tid, t, k, sa, sb) {
     const nx = t.m.find(y => y.r == m.r + 1 && y.i == (m.i >> 1));
     if (nx) {
       nx[m.i % 2 ? 'b' : 'a'] = m.w;
+      // modo automático (sem organizador): check-in do próximo confronto já começa
+      if (!t.seq && nx.a && nx.b && !nx.w) nx.readyAt = Date.now();
     }
   }
   await saveT(tid, t);
