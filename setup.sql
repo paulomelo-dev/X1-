@@ -48,3 +48,5 @@ create policy tm_upd on teams for update to authenticated using(is_admin()) with
 create policy tm_del on teams for delete to authenticated using(is_admin());
 -- Leitura pública; escrita direta só admin. Criar/convidar/inscrever passa
 -- pela API (api/team.js) com a service key, que valida capitão e elenco.
+grant select on teams to anon, authenticated;
+grant select, insert, update, delete on teams to service_role;
