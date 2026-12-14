@@ -107,7 +107,7 @@ module.exports = async (req, res) => {
 
     if (act === 'leave') {
       if (!team || !(team.members || []).includes(uid)) return res.status(400).json({ error: 'Você não está nesse time.' });
-      if (team.cap === uid) return res.status(400).json({ error: 'Capitão não sai do time: exclua o time se não quiser mais ele.' });
+      if (team.cap === uid) return res.status(400).json({ error: 'Capitão não sai do time: passe a capitania pra outro jogador antes (ou exclua o time).' });
       if (await locked(teamId)) return res.status(400).json({ error: 'Elenco travado: o time está num campeonato em andamento.' });
       team.members = team.members.filter(x => x !== uid);
       await saveTeam(teamId, team);
@@ -122,6 +122,17 @@ module.exports = async (req, res) => {
       if (!(team.members || []).includes(target)) return res.status(400).json({ error: 'Esse jogador não está no seu time.' });
       if (await locked(teamId)) return res.status(400).json({ error: 'Elenco travado: o time está num campeonato em andamento.' });
       team.members = team.members.filter(x => x !== target);
+      await saveTeam(teamId, team);
+      return res.json({ ok: true });
+    }
+
+    if (act === 'transfer') {
+      if (!team) return res.status(404).json({ error: 'Time não encontrado.' });
+      if (team.cap !== uid) return res.status(403).json({ error: 'Só o capitão passa a capitania.' });
+      const target = String(b.userId || '');
+      if (target === uid) return res.status(400).json({ error: 'Você já é o capitão.' });
+      if (!(team.members || []).includes(target)) return res.status(400).json({ error: 'Esse jogador não está no seu time.' });
+      team.cap = target;
       await saveTeam(teamId, team);
       return res.json({ ok: true });
     }
