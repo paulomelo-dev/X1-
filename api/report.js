@@ -13,7 +13,8 @@
 // SEGURANÇA:
 // - Toda ação exige o token de login do Supabase; o servidor descobre quem é
 //   o jogador pelo token, nunca pelo que o navegador afirma.
-// - Só os dois jogadores do confronto podem informar/confirmar/contestar.
+// - Só os dois jogadores do confronto podem informar/confirmar/contestar
+//   (no 5v5, só o capitão de cada time; pontos vão pro time).
 // - Pontos, chaveamento e campeão são calculados AQUI, no servidor.
 // - A chave secreta (SUPABASE_SERVICE_KEY) fica só nas variáveis de ambiente
 //   da Vercel. NUNCA coloque ela no site nem no GitHub.
@@ -47,6 +48,14 @@ const saveT = (id, t) => fetch(`${SU}/rest/v1/tournaments?id=eq.${encodeURICompo
 const patchP = (id, o) => fetch(`${SU}/rest/v1/profiles?id=eq.${encodeURIComponent(id)}`, {
   method: 'PATCH', headers: H, body: JSON.stringify(o)
 });
+const getTeam = async id => {
+  const r = await fetch(`${SU}/rest/v1/teams?id=eq.${encodeURIComponent(id)}&select=data`, { headers: H });
+  const j = await r.json().catch(() => null);
+  return j && j[0] ? j[0].data : null;
+};
+const saveTeam = (id, data) => fetch(`${SU}/rest/v1/teams?id=eq.${encodeURIComponent(id)}`, {
+  method: 'PATCH', headers: H, body: JSON.stringify({ data })
+});
 
 // Aplica o resultado igual ao botão manual do Admin: pontos Elo (K=32),
 // avança o vencedor na chave, coroa o campeão na final.
@@ -56,18 +65,35 @@ async function applyResult(tid, t, k, sa, sb) {
   const R = Math.max(...t.m.map(x => x.r));
   m.sa = sa; m.sb = sb; m.w = sa > sb ? m.a : m.b;
   const lo = sa > sb ? m.b : m.a;
-  const pa = await getP(m.w), pb = await getP(lo);
-  if (pa && pb) {
-    const da = t.div || dOf(pa), db = t.div || dOf(pb);
-    const ra = pt(pa, da), rb = pt(pb, db);
-    const ea = 1 / (1 + 10 ** ((rb - ra) / 400));
-    const nA = Math.round(ra + 32 * (1 - ea));
-    const nB = Math.max(0, Math.round(rb - 32 * (1 - ea)));
-    m.dW = nA - ra; m.dL = nB - rb;
-    const upW = { w: (pa.w || 0) + 1, pts: { ...(pa.pts || {}), [da]: nA } };
-    if (m.r == R) upW.titles = (pa.titles || 0) + 1;
-    await patchP(m.w, upW);
-    await patchP(lo, { l: (pb.l || 0) + 1, pts: { ...(pb.pts || {}), [db]: nB } });
+  if (t.mode === '5v5') {
+    // 5v5: pontos Elo são DO TIME (começa com 1000), título pro time campeão
+    const ta = await getTeam(m.w), tb = await getTeam(lo);
+    if (ta && tb) {
+      const ra = ta.pts || 1000, rb = tb.pts || 1000;
+      const ea = 1 / (1 + 10 ** ((rb - ra) / 400));
+      const nA = Math.round(ra + 32 * (1 - ea));
+      const nB = Math.max(0, Math.round(rb - 32 * (1 - ea)));
+      m.dW = nA - ra; m.dL = nB - rb;
+      ta.pts = nA; ta.w = (ta.w || 0) + 1;
+      if (m.r == R) ta.titles = (ta.titles || 0) + 1;
+      tb.pts = nB; tb.l = (tb.l || 0) + 1;
+      await saveTeam(m.w, ta);
+      await saveTeam(lo, tb);
+    }
+  } else {
+    const pa = await getP(m.w), pb = await getP(lo);
+    if (pa && pb) {
+      const da = t.div || dOf(pa), db = t.div || dOf(pb);
+      const ra = pt(pa, da), rb = pt(pb, db);
+      const ea = 1 / (1 + 10 ** ((rb - ra) / 400));
+      const nA = Math.round(ra + 32 * (1 - ea));
+      const nB = Math.max(0, Math.round(rb - 32 * (1 - ea)));
+      m.dW = nA - ra; m.dL = nB - rb;
+      const upW = { w: (pa.w || 0) + 1, pts: { ...(pa.pts || {}), [da]: nA } };
+      if (m.r == R) upW.titles = (pa.titles || 0) + 1;
+      await patchP(m.w, upW);
+      await patchP(lo, { l: (pb.l || 0) + 1, pts: { ...(pb.pts || {}), [db]: nB } });
+    }
   }
   if (t.reports) delete t.reports[k];
   if (m.r == R) { t.status = 'done'; t.champ = m.w; t.end = Date.now(); }
@@ -148,7 +174,15 @@ module.exports = async (req, res) => {
     const m = t.m[k];
     const R = Math.max(...t.m.map(x => x.r));
     const need = (((m.r == R ? t.fmd : t.md) >> 1) + 1);
-    const isPlayer = uid === m.a || uid === m.b;
+    // X1: jogador do confronto. 5v5: só o capitão de cada time (side = id do time)
+    let side = null;
+    if (t.mode === '5v5') {
+      const [ta, tb] = await Promise.all([m.a ? getTeam(m.a) : null, m.b ? getTeam(m.b) : null]);
+      if (ta && ta.cap === uid) side = m.a;
+      else if (tb && tb.cap === uid) side = m.b;
+    } else if (uid === m.a || uid === m.b) side = uid;
+    const isPlayer = !!side;
+    const who = t.mode === '5v5' ? 'Só o capitão de cada time' : 'Só os jogadores do confronto';
     t.reports = t.reports || {};
     const rep = t.reports[k];
 
@@ -162,34 +196,34 @@ module.exports = async (req, res) => {
     }
 
     if (act === 'checkin') {
-      if (!isPlayer) return res.status(403).json({ error: 'Só os jogadores do confronto fazem check-in.' });
+      if (!isPlayer) return res.status(403).json({ error: who + ' faz check-in.' });
       if (m.w) return res.status(400).json({ error: 'Confronto já encerrado.' });
       if (!m.readyAt) return res.status(400).json({ error: 'Aguardando o organizador liberar o confronto.' });
       t.checkins = t.checkins || {};
       t.checkins[k] = t.checkins[k] || {};
-      t.checkins[k][uid] = Date.now();
+      t.checkins[k][side] = Date.now();
       await saveT(tid, t);
       return res.json({ ok: true });
     }
 
     if (act === 'report') {
-      if (!isPlayer) return res.status(403).json({ error: 'Só os jogadores do confronto informam o resultado.' });
+      if (!isPlayer) return res.status(403).json({ error: who + ' informa o resultado.' });
       if (m.w) return res.status(400).json({ error: 'Confronto já encerrado.' });
       if (!m.a || !m.b) return res.status(400).json({ error: 'Confronto ainda não está pronto.' });
-      if (rep) return res.status(400).json({ error: rep.by === uid ? 'Você já informou este resultado — aguardando o adversário.' : 'O adversário já informou o resultado — confirme ou conteste.' });
+      if (rep) return res.status(400).json({ error: rep.by === side ? 'Você já informou este resultado — aguardando o adversário.' : 'O adversário já informou o resultado — confirme ou conteste.' });
       const sa = +b.sa, sb = +b.sb;
       if (Math.max(sa, sb) !== need || Math.min(sa, sb) >= need || sa < 0 || sb < 0)
         return res.status(400).json({ error: 'Placar inválido: o vencedor precisa de ' + need + ' vitória(s).' });
       if (!b.print) return res.status(400).json({ error: 'Anexe o print da tela final da partida.' });
       const url = await uploadPrint(tid, k, String(b.print));
-      t.reports[k] = { by: uid, sa, sb, print: url, at: Date.now(), st: 'pend' };
+      t.reports[k] = { by: side, sa, sb, print: url, at: Date.now(), st: 'pend' };
       await saveT(tid, t);
       return res.json({ ok: true });
     }
 
     if (act === 'confirm' || act === 'contest') {
       if (!rep || rep.st !== 'pend') return res.status(400).json({ error: 'Não há resultado aguardando confirmação.' });
-      if (!isPlayer || rep.by === uid) return res.status(403).json({ error: 'Só o adversário confirma ou contesta.' });
+      if (!isPlayer || rep.by === side) return res.status(403).json({ error: 'Só o adversário confirma ou contesta.' });
       if (act === 'contest') {
         rep.st = 'contest';
         await saveT(tid, t);
