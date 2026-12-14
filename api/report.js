@@ -6,8 +6,9 @@
 // - Se o prazo passar sem contestação, qualquer visitante logado dispara
 //   action=tick e o resultado vale sozinho (silêncio = confirmação).
 // - Contestou? Só o admin resolve (admin_apply / admin_reject), olhando o print.
-// - Check-in: cada jogador confirma presença (checkin). Se passar 15 min do
-//   confronto pronto e só um tiver confirmado, o outro perde por W.O. (tick).
+// - Check-in: o organizador libera um confronto por vez (release, p/ live) e
+//   aí começa o prazo de 15 min. Se só um confirmar presença, o outro perde
+//   por W.O. (tick).
 //
 // SEGURANÇA:
 // - Toda ação exige o token de login do Supabase; o servidor descobre quem é
@@ -74,7 +75,6 @@ async function applyResult(tid, t, k, sa, sb) {
     const nx = t.m.find(y => y.r == m.r + 1 && y.i == (m.i >> 1));
     if (nx) {
       nx[m.i % 2 ? 'b' : 'a'] = m.w;
-      if (nx.a && nx.b && !nx.readyAt) nx.readyAt = Date.now();
     }
   }
   await saveT(tid, t);
@@ -150,9 +150,19 @@ module.exports = async (req, res) => {
     t.reports = t.reports || {};
     const rep = t.reports[k];
 
+    if (act === 'release') {
+      const me = await getP(uid);
+      if (!me || !me.is_admin) return res.status(403).json({ error: 'Só o organizador libera o confronto.' });
+      if (!m.a || !m.b || m.w) return res.status(400).json({ error: 'Confronto ainda não está pronto.' });
+      m.readyAt = Date.now(); // o prazo de check-in (15 min) começa agora
+      await saveT(tid, t);
+      return res.json({ ok: true });
+    }
+
     if (act === 'checkin') {
       if (!isPlayer) return res.status(403).json({ error: 'Só os jogadores do confronto fazem check-in.' });
       if (m.w) return res.status(400).json({ error: 'Confronto já encerrado.' });
+      if (!m.readyAt) return res.status(400).json({ error: 'Aguardando o organizador liberar o confronto.' });
       t.checkins = t.checkins || {};
       t.checkins[k] = t.checkins[k] || {};
       t.checkins[k][uid] = Date.now();
