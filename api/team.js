@@ -1,0 +1,174 @@
+// Times 5v5 — Caverna League.
+//
+// COMO FUNCIONA:
+// - Capitão cria o time (create), convida por Riot ID (invite), convidado
+//   aceita/recusa (accept/decline). Elenco: 5 titulares + até 2 reservas (máx 7).
+// - Jogador só pode estar em 1 time. Capitão inscreve o time em campeonato
+//   5v5 aberto (joinT, elenco mínimo 5) e pode tirar (leaveT).
+// - Ranking é DO TIME: começa com 1000 pts (pontos aplicados em api/report.js).
+//
+// SEGURANÇA:
+// - Toda ação exige o token de login do Supabase; quem é o jogador vem do
+//   token, nunca do navegador. A tabela teams tem RLS: leitura pública,
+//   escrita só admin — as escritas reais passam por aqui com a service key,
+//   que fica só nas variáveis de ambiente da Vercel.
+const SU = process.env.SUPABASE_URL, SK = process.env.SUPABASE_SERVICE_KEY;
+const MAX_ROSTER = 7, MIN_ROSTER = 5;
+const H = { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' };
+
+const rows = async path => {
+  const r = await fetch(SU + '/rest/v1/' + path, { headers: H });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error('Banco indisponível (' + r.status + '). A tabela teams já foi criada no Supabase?');
+  return j || [];
+};
+const allTeams = async () => {
+  const j = await rows('teams?select=id,data');
+  const o = {};
+  for (const r of j) o[r.id] = r.data;
+  return o;
+};
+const saveTeam = (id, data) => fetch(`${SU}/rest/v1/teams?id=eq.${encodeURIComponent(id)}`, {
+  method: 'PATCH', headers: H, body: JSON.stringify({ data })
+});
+const teamOf = (teams, uid) => Object.entries(teams).find(([, t]) => (t.members || []).includes(uid)) || null;
+
+module.exports = async (req, res) => {
+  try {
+    if (!SU || !SK) return res.status(501).json({ error: 'Times ainda não configurados na Vercel (SUPABASE_URL / SUPABASE_SERVICE_KEY).' });
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Método inválido' });
+    const tk = (req.headers.authorization || '').replace('Bearer ', '');
+    const ur = await fetch(SU + '/auth/v1/user', { headers: { apikey: SK, Authorization: 'Bearer ' + tk } });
+    if (!ur.ok) return res.status(401).json({ error: 'Faça login novamente.' });
+    const uid = (await ur.json()).id;
+    const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+    const act = b.action;
+    const teams = await allTeams();
+    const mine = teamOf(teams, uid);
+
+    // time está num campeonato 5v5 em andamento? elenco fica travado
+    const locked = async teamId => {
+      const j = await rows('tournaments?select=id,data');
+      return j.some(r => r.data && r.data.mode === '5v5' && r.data.status === 'run' &&
+        ((r.data.teams || []).includes(teamId) || (r.data.m || []).some(m => m.a === teamId || m.b === teamId)));
+    };
+
+    if (act === 'create') {
+      const name = String(b.name || '').trim(), tag = String(b.tag || '').trim().toUpperCase();
+      if (name.length < 3 || name.length > 30) return res.status(400).json({ error: 'Nome do time precisa ter de 3 a 30 caracteres.' });
+      if (!/^[A-Z0-9]{2,5}$/.test(tag)) return res.status(400).json({ error: 'Tag precisa ter de 2 a 5 letras/números (ex.: CV5).' });
+      if (mine) return res.status(400).json({ error: 'Você já está no time ' + mine[1].name + '. Saia dele antes de criar outro.' });
+      const dup = Object.values(teams).some(t => (t.name || '').toLowerCase() === name.toLowerCase() || (t.tag || '').toUpperCase() === tag);
+      if (dup) return res.status(400).json({ error: 'Já existe um time com esse nome ou essa tag.' });
+      const id = 'tm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      const data = { name, tag, cap: uid, members: [uid], invites: [], pts: 1000, w: 0, l: 0, titles: 0, at: Date.now() };
+      const r = await fetch(SU + '/rest/v1/teams', { method: 'POST', headers: H, body: JSON.stringify({ id, data }) });
+      if (!r.ok) throw new Error('Não consegui criar o time (' + r.status + ').');
+      return res.json({ ok: true, teamId: id });
+    }
+
+    const teamId = String(b.teamId || (mine && mine[0]) || '');
+    const team = teams[teamId];
+
+    if (act === 'invite') {
+      if (!team) return res.status(404).json({ error: 'Time não encontrado.' });
+      if (team.cap !== uid) return res.status(403).json({ error: 'Só o capitão convida jogadores.' });
+      if (await locked(teamId)) return res.status(400).json({ error: 'Elenco travado: o time está num campeonato em andamento.' });
+      const riot = String(b.riot || '').trim();
+      if (!riot) return res.status(400).json({ error: 'Informe o Riot ID do jogador (Nome#TAG).' });
+      const profs = await rows('profiles?select=id,riot');
+      const p = profs.find(x => (x.riot || '').toLowerCase() === riot.toLowerCase());
+      if (!p) return res.status(404).json({ error: 'Nenhum jogador com esse Riot ID no site. Ele precisa criar conta e perfil primeiro.' });
+      if ((team.members || []).includes(p.id)) return res.status(400).json({ error: 'Esse jogador já está no seu time.' });
+      if ((team.invites || []).includes(p.id)) return res.status(400).json({ error: 'Esse jogador já tem convite pendente pro seu time.' });
+      const other = teamOf(teams, p.id);
+      if (other) return res.status(400).json({ error: 'Esse jogador já está no time ' + other[1].name + '.' });
+      if ((team.members || []).length >= MAX_ROSTER) return res.status(400).json({ error: 'Elenco cheio (máx ' + MAX_ROSTER + ': 5 titulares + 2 reservas).' });
+      if ((team.members || []).length + (team.invites || []).length >= MAX_ROSTER + 5)
+        return res.status(400).json({ error: 'Muitos convites pendentes. Espere as respostas antes de convidar mais gente.' });
+      team.invites = [...(team.invites || []), p.id];
+      await saveTeam(teamId, team);
+      return res.json({ ok: true });
+    }
+
+    if (act === 'accept' || act === 'decline') {
+      if (!team) return res.status(404).json({ error: 'Time não encontrado.' });
+      if (!(team.invites || []).includes(uid)) return res.status(400).json({ error: 'Você não tem convite pendente pra esse time.' });
+      team.invites = team.invites.filter(x => x !== uid);
+      if (act === 'accept') {
+        if (mine) return res.status(400).json({ error: 'Você já está no time ' + mine[1].name + '. Saia dele antes de entrar em outro.' });
+        if ((team.members || []).length >= MAX_ROSTER) return res.status(400).json({ error: 'Elenco cheio (máx ' + MAX_ROSTER + ').' });
+        if (await locked(teamId)) return res.status(400).json({ error: 'Elenco travado: o time está num campeonato em andamento.' });
+        team.members = [...(team.members || []), uid];
+      }
+      await saveTeam(teamId, team);
+      return res.json({ ok: true });
+    }
+
+    if (act === 'leave') {
+      if (!team || !(team.members || []).includes(uid)) return res.status(400).json({ error: 'Você não está nesse time.' });
+      if (team.cap === uid) return res.status(400).json({ error: 'Capitão não sai do time: exclua o time se não quiser mais ele.' });
+      if (await locked(teamId)) return res.status(400).json({ error: 'Elenco travado: o time está num campeonato em andamento.' });
+      team.members = team.members.filter(x => x !== uid);
+      await saveTeam(teamId, team);
+      return res.json({ ok: true });
+    }
+
+    if (act === 'remove') {
+      if (!team) return res.status(404).json({ error: 'Time não encontrado.' });
+      if (team.cap !== uid) return res.status(403).json({ error: 'Só o capitão remove jogadores.' });
+      const target = String(b.userId || '');
+      if (target === uid) return res.status(400).json({ error: 'Você é o capitão: pra acabar com o time, exclua ele.' });
+      if (!(team.members || []).includes(target)) return res.status(400).json({ error: 'Esse jogador não está no seu time.' });
+      if (await locked(teamId)) return res.status(400).json({ error: 'Elenco travado: o time está num campeonato em andamento.' });
+      team.members = team.members.filter(x => x !== target);
+      await saveTeam(teamId, team);
+      return res.json({ ok: true });
+    }
+
+    if (act === 'delete') {
+      if (!team) return res.status(404).json({ error: 'Time não encontrado.' });
+      if (team.cap !== uid) return res.status(403).json({ error: 'Só o capitão exclui o time.' });
+      const j = await rows('tournaments?select=id,data');
+      const busy = j.some(r => r.data && r.data.mode === '5v5' && r.data.status !== 'done' &&
+        ((r.data.teams || []).includes(teamId) || (r.data.m || []).some(m => m.a === teamId || m.b === teamId)));
+      if (busy) return res.status(400).json({ error: 'O time está inscrito num campeonato aberto ou em andamento. Tire a inscrição (ou espere acabar) antes de excluir.' });
+      const r = await fetch(`${SU}/rest/v1/teams?id=eq.${encodeURIComponent(teamId)}`, { method: 'DELETE', headers: H });
+      if (!r.ok) throw new Error('Não consegui excluir o time (' + r.status + ').');
+      return res.json({ ok: true });
+    }
+
+    if (act === 'joinT' || act === 'leaveT') {
+      if (!mine) return res.status(400).json({ error: 'Você ainda não tem time. Crie um em Meu perfil → Meu time.' });
+      const [myTeamId, myTeam] = mine;
+      if (myTeam.cap !== uid) return res.status(403).json({ error: 'Só o capitão inscreve ou tira o time do campeonato.' });
+      const tid = String(b.tid || '');
+      const j = await rows(`tournaments?id=eq.${encodeURIComponent(tid)}&select=data`);
+      const t = j[0] && j[0].data;
+      if (!t) return res.status(404).json({ error: 'Campeonato não encontrado.' });
+      if (t.mode !== '5v5') return res.status(400).json({ error: 'Esse campeonato é X1, não 5v5.' });
+      if (t.status !== 'open') return res.status(400).json({ error: 'Inscrições fechadas pra esse campeonato.' });
+      t.teams = t.teams || [];
+      if (act === 'joinT') {
+        if (t.teams.includes(myTeamId)) return res.status(400).json({ error: 'Seu time já está inscrito.' });
+        if ((myTeam.members || []).length < MIN_ROSTER)
+          return res.status(400).json({ error: 'Elenco incompleto: precisa de pelo menos ' + MIN_ROSTER + ' jogadores (vocês têm ' + (myTeam.members || []).length + '). Convide mais gente em Meu perfil → Meu time.' });
+        if (t.size && t.teams.length >= t.size) return res.status(400).json({ error: 'Vagas esgotadas — ' + t.teams.length + '/' + t.size + ' times inscritos.' });
+        t.teams.push(myTeamId);
+      } else {
+        if (!t.teams.includes(myTeamId)) return res.status(400).json({ error: 'Seu time não está inscrito nesse campeonato.' });
+        t.teams = t.teams.filter(x => x !== myTeamId);
+        if (t.paid) delete t.paid[myTeamId];
+      }
+      const r = await fetch(`${SU}/rest/v1/tournaments?id=eq.${encodeURIComponent(tid)}`, {
+        method: 'PATCH', headers: H, body: JSON.stringify({ data: t })
+      });
+      if (!r.ok) throw new Error('Não consegui salvar a inscrição (' + r.status + ').');
+      return res.json({ ok: true });
+    }
+
+    res.status(400).json({ error: 'Ação inválida' });
+  } catch (e) {
+    res.status(502).json({ error: 'Erro nos times: ' + e.message });
+  }
+};
