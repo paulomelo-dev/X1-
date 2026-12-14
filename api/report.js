@@ -1,8 +1,7 @@
 // Resultado automático de campeonato — Caverna League.
 //
 // COMO FUNCIONA:
-// - O jogador informa o placar + print (X1: placar Tab antes de sair;
-//   5v5: tela final) (action=report).
+// - O jogador informa o placar + print da tela final (action=report).
 // - O adversário confirma (confirm) ou contesta (contest) em até 10 min.
 // - Se o prazo passar sem contestação, qualquer visitante logado dispara
 //   action=tick e o resultado vale sozinho (silêncio = confirmação).
@@ -140,7 +139,24 @@ module.exports = async (req, res) => {
     const act = b.action;
 
     // tick: aplica prazos vencidos (confirmação e W.O.) nos campeonatos em andamento
+    // e apaga prints com mais de 30 dias (o print é prova de contestação;
+    // depois disso não precisa guardar e o armazenamento free agradece).
     if (act === 'tick') {
+      try {
+        const lr = await fetch(SU + '/storage/v1/object/list/prints', {
+          method: 'POST', headers: H, body: JSON.stringify({ prefix: '', limit: 1000 })
+        });
+        if (lr.ok) {
+          const files = await lr.json();
+          const velhos = (files || []).map(f => f.name).filter(n => {
+            const m = /-(\d{13})\.jpg$/.exec(n || '');
+            return m && Date.now() - (+m[1]) > 30 * 24 * 60 * 60 * 1000;
+          }).slice(0, 100);
+          if (velhos.length) await fetch(SU + '/storage/v1/object/prints', {
+            method: 'DELETE', headers: H, body: JSON.stringify({ prefixes: velhos })
+          });
+        }
+      } catch (e) { /* limpeza é bônus: nunca trava o tick */ }
       const r = await fetch(`${SU}/rest/v1/tournaments?select=id,data`, { headers: H });
       const rows = await r.json();
       const applied = [];
@@ -215,7 +231,7 @@ module.exports = async (req, res) => {
       const sa = +b.sa, sb = +b.sb;
       if (Math.max(sa, sb) !== need || Math.min(sa, sb) >= need || sa < 0 || sb < 0)
         return res.status(400).json({ error: 'Placar inválido: o vencedor precisa de ' + need + ' vitória(s).' });
-      if (!b.print) return res.status(400).json({ error: 'Anexe o print da partida (X1: placar com Tab antes de sair; 5v5: tela final).' });
+      if (!b.print) return res.status(400).json({ error: 'Anexe o print da tela final da partida.' });
       const url = await uploadPrint(tid, k, String(b.print));
       t.reports[k] = { by: side, sa, sb, print: url, at: Date.now(), st: 'pend' };
       await saveT(tid, t);
