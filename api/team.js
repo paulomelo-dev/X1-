@@ -107,6 +107,16 @@ module.exports = async (req, res) => {
 
     if (act === 'leave') {
       if (!team || !(team.members || []).includes(uid)) return res.status(400).json({ error: 'Você não está nesse time.' });
+      // último membro saindo: o time se apaga sozinho (não fica time vazio)
+      if ((team.members || []).length === 1) {
+        const j = await rows('tournaments?select=id,data');
+        const busy = j.some(r => r.data && r.data.mode === '5v5' && r.data.status !== 'done' &&
+          ((r.data.teams || []).includes(teamId) || (r.data.m || []).some(m => m.a === teamId || m.b === teamId)));
+        if (busy) return res.status(400).json({ error: 'O time está inscrito num campeonato aberto ou em andamento. Tire a inscrição (ou espere acabar) antes de sair.' });
+        const r = await fetch(`${SU}/rest/v1/teams?id=eq.${encodeURIComponent(teamId)}`, { method: 'DELETE', headers: H });
+        if (!r.ok) throw new Error('Não consegui apagar o time (' + r.status + ').');
+        return res.json({ ok: true, deleted: true });
+      }
       if (team.cap === uid) return res.status(400).json({ error: 'Capitão não sai do time: passe a capitania pra outro jogador antes (ou exclua o time).' });
       if (await locked(teamId)) return res.status(400).json({ error: 'Elenco travado: o time está num campeonato em andamento.' });
       team.members = team.members.filter(x => x !== uid);
