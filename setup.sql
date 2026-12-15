@@ -54,3 +54,11 @@ grant select, insert, update, delete on teams to service_role;
 -- ACESSOS DAS TABELAS (rode este bloco também; sem ele a API recebe 403):
 grant select on profiles, tournaments, settings, challenges, teams to anon, authenticated;
 grant select, insert, update, delete on profiles, tournaments, settings, challenges, teams to service_role;
+
+-- ITENS 1-7 (2026-12-15): desafio entre times, trava de elo, palpites,
+-- conquistas, clip da semana, forma/rivalidade e temporadas de 6 meses.
+-- NENHUMA tabela nova: desafio de time mora em challenges (data.team=1),
+-- palpites dentro do campeonato (data.palpites), clips/temporada em
+-- settings ('clips'/'season'). Escrita só pelas APIs (api/team.js e
+-- api/social.js) com service key validando o login — por isso os grants
+-- acima precisam estar rodados (sem eles a API recebe 403).
