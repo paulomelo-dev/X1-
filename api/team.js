@@ -33,6 +33,56 @@ const saveTeam = (id, data) => fetch(`${SU}/rest/v1/teams?id=eq.${encodeURICompo
 });
 const teamOf = (teams, uid) => Object.entries(teams).find(([, t]) => (t.members || []).includes(uid)) || null;
 
+
+// ---- Desafio entre times (capitão x capitão, MD1 no Nexus) ----
+// Guardado na tabela challenges com data.team=1 (from/to = ids dos times).
+// Capitão vencedor reporta com print da tela final; o outro confirma ou
+// contesta em 10 min (silêncio confirma, via chalTick). Contestação vai
+// pro Admin. Pontos Elo K=32 no ranking de times, igual ao 5v5.
+const CONFIRM_MS = 10 * 60 * 1000;
+const allChals = async () => {
+  const j = await rows('challenges?select=id,data');
+  return j.map(r => ({ id: r.id, ...r.data })).filter(c => c.team);
+};
+const saveChal = (id, data) => fetch(`${SU}/rest/v1/challenges?id=eq.${encodeURIComponent(id)}`, {
+  method: 'PATCH', headers: H, body: JSON.stringify({ data })
+});
+async function uploadPrint(chalId, b64) {
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length < 1000 || buf.length > 3 * 1024 * 1024) throw new Error('Print inválido ou muito grande.');
+  await fetch(`${SU}/storage/v1/bucket`, {
+    method: 'POST', headers: H,
+    body: JSON.stringify({ id: 'prints', name: 'prints', public: true })
+  }).catch(() => {});
+  const path = `chal-${chalId}-${Date.now()}.jpg`;
+  const r = await fetch(`${SU}/storage/v1/object/prints/${path}`, {
+    method: 'POST',
+    headers: { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'image/jpeg', 'x-upsert': 'true' },
+    body: buf
+  });
+  if (!r.ok) throw new Error('Falha ao guardar o print (' + r.status + ').');
+  return `${SU}/storage/v1/object/public/prints/${path}`;
+}
+async function applyTeamChal(teams, c, sa, sb) {
+  const w = sa > sb ? c.from : c.to, lo = sa > sb ? c.to : c.from;
+  const tw = teams[w], tl = teams[lo];
+  let dW = 0, dL = 0;
+  if (tw && tl) {
+    const ra = tw.pts || 1000, rb = tl.pts || 1000;
+    const ea = 1 / (1 + 10 ** ((rb - ra) / 400));
+    const nA = Math.round(ra + 32 * (1 - ea));
+    const nB = Math.max(0, Math.round(rb - 32 * (1 - ea)));
+    dW = nA - ra; dL = nB - rb;
+    tw.pts = nA; tw.w = (tw.w || 0) + 1;
+    tl.pts = nB; tl.l = (tl.l || 0) + 1;
+    await saveTeam(w, tw);
+    await saveTeam(lo, tl);
+  }
+  const { id, ...data } = c;
+  await saveChal(id, { ...data, st: 'done', w, sa, sb, dW, dL, rep: undefined, end: Date.now() });
+  return { id, w };
+}
+
 module.exports = async (req, res) => {
   try {
     if (!SU || !SK) return res.status(501).json({ error: 'Times ainda não configurados na Vercel (SUPABASE_URL / SUPABASE_SERVICE_KEY).' });
@@ -186,6 +236,105 @@ module.exports = async (req, res) => {
       });
       if (!r.ok) throw new Error('Não consegui salvar a inscrição (' + r.status + ').');
       return res.json({ ok: true });
+    }
+
+
+    // ---- desafio entre times ----
+    if (act && act.startsWith('chal')) {
+      const chals = await allChals();
+      const myCapTeam = mine && mine[1].cap === uid ? mine : null;
+
+      if (act === 'chalTick') {
+        const applied = [];
+        for (const c of chals) {
+          if (c.st === 'rep' && c.rep && Date.now() - c.rep.at > CONFIRM_MS)
+            applied.push(await applyTeamChal(teams, c, c.rep.sa, c.rep.sb));
+        }
+        return res.json({ ok: true, applied });
+      }
+
+      if (act === 'chalCreate') {
+        if (!myCapTeam) return res.status(403).json({ error: 'Só capitão de time desafia outro time.' });
+        const toId = String(b.toTeamId || '');
+        const to = teams[toId];
+        if (!to || toId === myCapTeam[0]) return res.status(400).json({ error: 'Time adversário inválido.' });
+        if ((myCapTeam[1].members || []).length < MIN_ROSTER)
+          return res.status(400).json({ error: 'Seu elenco precisa de pelo menos ' + MIN_ROSTER + ' jogadores pra desafiar.' });
+        if ((to.members || []).length < MIN_ROSTER)
+          return res.status(400).json({ error: 'O time adversário ainda não tem elenco mínimo de ' + MIN_ROSTER + '.' });
+        const aberto = chals.some(c => ['pend', 'ok', 'rep', 'contest'].includes(c.st) &&
+          ((c.from === myCapTeam[0] && c.to === toId) || (c.from === toId && c.to === myCapTeam[0])));
+        if (aberto) return res.status(400).json({ error: 'Já existe um desafio aberto entre esses dois times.' });
+        const id = 'tc' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        const data = { team: 1, from: myCapTeam[0], to: toId, st: 'pend', at: Date.now() };
+        const r = await fetch(SU + '/rest/v1/challenges', { method: 'POST', headers: H, body: JSON.stringify({ id, data }) });
+        if (!r.ok) throw new Error('Não consegui enviar o desafio (' + r.status + ').');
+        return res.json({ ok: true, id });
+      }
+
+      const c = chals.find(x => x.id === String(b.id || ''));
+      if (!c) return res.status(404).json({ error: 'Desafio não encontrado.' });
+      const capFrom = teams[c.from] && teams[c.from].cap === uid;
+      const capTo = teams[c.to] && teams[c.to].cap === uid;
+      const { id: _cid, ...cdata } = c;
+
+      if (act === 'chalAns') {
+        if (!capTo) return res.status(403).json({ error: 'Só o capitão do time desafiado responde.' });
+        if (c.st !== 'pend') return res.status(400).json({ error: 'Esse desafio não está aguardando resposta.' });
+        if (b.accept && (teams[c.to].members || []).length < MIN_ROSTER)
+          return res.status(400).json({ error: 'Seu elenco precisa de pelo menos ' + MIN_ROSTER + ' jogadores pra aceitar.' });
+        await saveChal(c.id, { ...cdata, st: b.accept ? 'ok' : 'no' });
+        return res.json({ ok: true });
+      }
+
+      if (act === 'chalCancel') {
+        if (!capFrom && !capTo) return res.status(403).json({ error: 'Só os capitães dos dois times cancelam.' });
+        if (!['pend', 'ok'].includes(c.st)) return res.status(400).json({ error: 'Esse desafio não pode mais ser cancelado.' });
+        await saveChal(c.id, { ...cdata, st: 'no' });
+        return res.json({ ok: true });
+      }
+
+      if (act === 'chalReport') {
+        if (!capFrom && !capTo) return res.status(403).json({ error: 'Só o capitão de um dos times informa o resultado.' });
+        if (c.st !== 'ok') return res.status(400).json({ error: 'O desafio precisa estar aceito pra informar resultado.' });
+        const sa = +b.sa, sb = +b.sb;
+        if (!((sa === 1 && sb === 0) || (sa === 0 && sb === 1)))
+          return res.status(400).json({ error: 'Desafio entre times é MD1: placar 1–0 ou 0–1.' });
+        if (!b.print) return res.status(400).json({ error: 'Anexe o print da tela final (saguão pós-jogo).' });
+        const url = await uploadPrint(c.id, String(b.print));
+        await saveChal(c.id, { ...cdata, st: 'rep', rep: { by: capFrom ? c.from : c.to, sa, sb, print: url, at: Date.now() } });
+        return res.json({ ok: true });
+      }
+
+      if (act === 'chalConfirm' || act === 'chalContest') {
+        if (c.st !== 'rep' || !c.rep) return res.status(400).json({ error: 'Não há resultado aguardando confirmação.' });
+        const otherCap = c.rep.by === c.from ? capTo : capFrom;
+        if (!otherCap) return res.status(403).json({ error: 'Só o capitão adversário confirma ou contesta.' });
+        if (act === 'chalContest') {
+          await saveChal(c.id, { ...cdata, st: 'contest' });
+          return res.json({ ok: true, contested: true });
+        }
+        const a = await applyTeamChal(teams, c, c.rep.sa, c.rep.sb);
+        return res.json({ ok: true, applied: [a] });
+      }
+
+      if (act === 'chalAdmin') {
+        const profs = await rows('profiles?select=id,is_admin');
+        const meP = profs.find(x => x.id === uid);
+        if (!meP || !meP.is_admin) return res.status(403).json({ error: 'Só o organizador resolve contestação.' });
+        if (c.st !== 'contest' && c.st !== 'rep') return res.status(400).json({ error: 'Esse desafio não está em contestação.' });
+        if (b.reject) {
+          await saveChal(c.id, { ...cdata, st: 'ok', rep: undefined });
+          return res.json({ ok: true });
+        }
+        const sa = +b.sa, sb = +b.sb;
+        if (!((sa === 1 && sb === 0) || (sa === 0 && sb === 1)))
+          return res.status(400).json({ error: 'Placar inválido: MD1 é 1–0 ou 0–1.' });
+        const a = await applyTeamChal(teams, c, sa, sb);
+        return res.json({ ok: true, applied: [a] });
+      }
+
+      return res.status(400).json({ error: 'Ação inválida' });
     }
 
     res.status(400).json({ error: 'Ação inválida' });
