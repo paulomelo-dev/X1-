@@ -97,6 +97,11 @@ module.exports = async (req, res) => {
       const p = await getP(uid);
       if (!p || !p.riot) return res.status(400).json({ error: 'Crie seu perfil com Riot ID primeiro.' });
       if ((p.joined || []).includes(tid)) return res.status(400).json({ error: 'Você já está inscrito.' });
+      if (t.size) {
+        const profs = await rows('profiles?select=joined');
+        const inscritos = profs.filter(x => (x.joined || []).includes(tid)).length;
+        if (inscritos >= t.size) return res.status(400).json({ error: 'Vagas esgotadas — ' + inscritos + '/' + t.size + ' inscritos.' });
+      }
       // trava de faixa de elo (vale no servidor, não só na tela)
       const ei = E.indexOf(p.elo);
       if (t.eloMin != null && ei < t.eloMin)
@@ -106,6 +111,30 @@ module.exports = async (req, res) => {
       const r = await patch(`profiles?id=eq.${encodeURIComponent(uid)}`, { joined: [...(p.joined || []), tid] });
       if (!r.ok) throw new Error('Não consegui salvar a inscrição (' + r.status + ').');
       return res.json({ ok: true });
+    }
+
+    if (act === 'setSize') {
+      const p = await getP(uid);
+      if (!p || !p.is_admin) return res.status(403).json({ error: 'Só o organizador altera as vagas.' });
+      const tid = String(b.tid || '');
+      const t = await getT(tid);
+      if (!t) return res.status(404).json({ error: 'Campeonato não encontrado.' });
+      if (t.status !== 'open') return res.status(400).json({ error: 'Só dá pra mudar as vagas com as inscrições abertas (antes de iniciar).' });
+      const size = parseInt(b.size, 10);
+      if (!size || size % 2 || size < 4 || size > 64)
+        return res.status(400).json({ error: 'Vagas precisa ser número par entre 4 e 64.' });
+      let inscritos;
+      if (t.mode === '5v5') inscritos = (t.teams || []).length;
+      else {
+        const profs = await rows('profiles?select=joined');
+        inscritos = profs.filter(x => (x.joined || []).includes(tid)).length;
+      }
+      if (size < inscritos)
+        return res.status(400).json({ error: 'Não dá pra diminuir pra ' + size + ': já tem ' + inscritos + ' inscritos. Remova alguém antes ou escolha um número maior.' });
+      t.size = size;
+      const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
+      if (!r.ok) throw new Error('Não consegui salvar as vagas (' + r.status + ').');
+      return res.json({ ok: true, size, inscritos });
     }
 
     if (act === 'palpite') {
