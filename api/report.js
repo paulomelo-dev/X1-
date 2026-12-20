@@ -61,7 +61,9 @@ const saveTeam = (id, data) => fetch(`${SU}/rest/v1/teams?id=eq.${encodeURICompo
 // avança o vencedor na chave, coroa o campeão na final.
 async function applyResult(tid, t, k, sa, sb) {
   const m = t.m[k];
-  if (!m || m.w || !m.a || !m.b) return null;
+  // bye (avanço direto, b null) nunca passa por aqui: não credita pontos
+  // nem vitória — só confronto jogado, com os dois lados, credita.
+  if (!m || m.w || !m.a || !m.b || m.bye) return null;
   const R = Math.max(...t.m.map(x => x.r));
   m.sa = sa; m.sb = sb; m.w = sa > sb ? m.a : m.b;
   const lo = sa > sb ? m.b : m.a;
