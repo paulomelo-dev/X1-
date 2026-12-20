@@ -62,3 +62,9 @@ grant select, insert, update, delete on profiles, tournaments, settings, challen
 -- settings ('clips'/'season'). Escrita só pelas APIs (api/team.js e
 -- api/social.js) com service key validando o login — por isso os grants
 -- acima precisam estar rodados (sem eles a API recebe 403).
+
+-- BYE AUTOMATICO + EDITAR FAIXA DE ELO + ITENS 8-10 (2026-12-19):
+-- sorteio ao vivo (so animacao da chave real), indique um amigo e
+-- campeao main. NENHUMA tabela/coluna nova e NENHUM SQL pra rodar:
+-- mains/refs/credited/counts moram em settings (chave 'social'),
+-- escrita so por api/social.js com service key validando o login.

@@ -15,7 +15,30 @@
 //   explícita do Admin (seasonClose): arquiva os líderes da temporada e
 //   zera os PONTOS de jogadores e times (vitórias/títulos ficam).
 // - Inscrição X1 (joinT): passa por aqui pra trava de faixa de elo valer
-//   também no servidor, não só na tela.
+//   também no servidor, não só na tela. Também guarda a ORDEM de inscrição
+//   dentro do campeonato (t.joinOrder, no jsonb — sem tabela/coluna nova),
+//   que é o desempate do bye.
+// - Editar faixa de elo (setEloRange, só admin, campeonato X1 aberto):
+//   muda/troca/tira a trava de elo depois da criação, sem recriar o
+//   campeonato nem perder quem já se inscreveu. A inscrição (joinT)
+//   continua conferindo a faixa nova no servidor.
+// - Iniciar campeonato (startT, só admin): gera o chaveamento AQUI, no
+//   servidor. Aceita qualquer número de confirmados >= 2 (mínimo de hoje),
+//   inclusive ímpar: a chave sobe pra próxima potência de 2 e a diferença
+//   vira BYE (avanço direto, sem confronto). Quem recebe bye: maior
+//   pontuação atual (X1: pontos do jogador na liga do campeonato/misto;
+//   5v5: pontos do time), desempate por inscrição mais antiga. Bye NÃO é
+//   vitória: não credita pontos/vitória (quem credita é applyResult em
+//   api/report.js e o botão manual do Admin, e os dois exigem os dois
+//   lados do confronto), não tem check-in/W.O. nem palpite. Com número
+//   potência de 2 (4, 8, 16...) não há bye e a ordem dos confrontos é a
+//   mesma de antes (sem reordenar por seed).
+//
+// - Campeão main + indique um amigo (itens 9/10): settings (chave 'social':
+//   mains/refs/credited/counts). setMain valida o campeão numa lista fixa;
+//   setRef só antes do 1º campeonato, uma vez, sem auto-indicação; o crédito
+//   pro indicador acontece no startT, quando o indicado entra no 1º
+//   campeonato dele (conquista Recrutador, sem pontos de ranking).
 //
 // SEGURANÇA: toda ação exige token de login; quem é o jogador vem do token.
 // Escrita só com a service key (variável de ambiente da Vercel), nunca no
@@ -23,6 +46,7 @@
 // que já têm RLS + grants no setup.sql.
 const SU = process.env.SUPABASE_URL, SK = process.env.SUPABASE_SERVICE_KEY;
 const E = ['Ferro', 'Bronze', 'Prata', 'Ouro', 'Platina', 'Esmeralda', 'Diamante', 'Mestre+'];
+const CHAMPS = ["Aatrox", "Ahri", "Akali", "Akshan", "Alistar", "Ambessa", "Amumu", "Anivia", "Annie", "Aphelios", "Ashe", "Aurelion Sol", "Aurora", "Azir", "Bard", "Bel'Veth", "Blitzcrank", "Brand", "Braum", "Briar", "Caitlyn", "Camille", "Cassiopeia", "Cho'Gath", "Corki", "Darius", "Diana", "Dr. Mundo", "Draven", "Ekko", "Elise", "Evelynn", "Ezreal", "Fiddlesticks", "Fiora", "Fizz", "Galio", "Gangplank", "Garen", "Gnar", "Gragas", "Graves", "Gwen", "Hecarim", "Heimerdinger", "Hwei", "Illaoi", "Irelia", "Ivern", "Janna", "Jarvan IV", "Jax", "Jayce", "Jhin", "Jinx", "K'Sante", "Kai'Sa", "Kalista", "Karma", "Karthus", "Kassadin", "Katarina", "Kayle", "Kayn", "Kennen", "Kha'Zix", "Kindred", "Kled", "Kog'Maw", "LeBlanc", "Lee Sin", "Leona", "Lillia", "Lissandra", "Lucian", "Lulu", "Lux", "Malphite", "Malzahar", "Maokai", "Master Yi", "Mel", "Milio", "Miss Fortune", "Mordekaiser", "Morgana", "Naafiri", "Nami", "Nasus", "Nautilus", "Neeko", "Nidalee", "Nilah", "Nocturne", "Nunu e Willump", "Olaf", "Orianna", "Ornn", "Pantheon", "Poppy", "Pyke", "Qiyana", "Quinn", "Rakan", "Rammus", "Rek'Sai", "Rell", "Renata Glasc", "Renekton", "Rengar", "Riven", "Rumble", "Ryze", "Samira", "Sejuani", "Senna", "Seraphine", "Sett", "Shaco", "Shen", "Shyvana", "Singed", "Sion", "Sivir", "Skarner", "Smolder", "Sona", "Soraka", "Swain", "Sylas", "Syndra", "Tahm Kench", "Taliyah", "Talon", "Taric", "Teemo", "Thresh", "Tristana", "Trundle", "Tryndamere", "Twisted Fate", "Twitch", "Udyr", "Urgot", "Varus", "Vayne", "Veigar", "Vel'Koz", "Vex", "Vi", "Viego", "Viktor", "Vladimir", "Volibear", "Warwick", "Wukong", "Xayah", "Xerath", "Xin Zhao", "Yasuo", "Yone", "Yorick", "Yuumi", "Yunara", "Zac", "Zed", "Zeri", "Ziggs", "Zilean", "Zoe", "Zyra"];
 const H = { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' };
 
 const rows = async path => {
@@ -71,6 +95,41 @@ async function clipRollover() {
   return { cur, winner };
 }
 
+
+const DV = [4, 4, 3, 3, 2, 2, 1, 1];
+const dOf = x => (x && x.dv) || DV[E.indexOf(x && x.elo)] || 4;
+const ptOf = (x, d) => (x && x.pts && x.pts[d]) || 1000;
+
+// Monta o chaveamento (mesmo formato de sempre: lista t.m de confrontos
+// {r, i, a, b}). entrants: [{id, seed, ord}] na ordem "de hoje" (X1: ordem
+// dos perfis; 5v5: ordem de inscrição dos times); seed = pontos atuais;
+// ord = ordem de inscrição (menor = inscreveu antes).
+// - Potência de 2: sem bye, confrontos na ordem recebida (igual a hoje).
+// - Senão: ordena por seed (maior primeiro, desempate ord) e os primeiros
+//   `byes` avançam direto (bye:1, w já preenchido, b null) pra rodada
+//   seguinte, esperando o vencedor do confronto vizinho.
+function buildBracket(entrants, seq, now) {
+  const n = entrants.length;
+  const pw = 2 ** Math.ceil(Math.log2(n));
+  const byes = pw - n;
+  const list = byes
+    ? [...entrants].sort((a, b) => b.seed - a.seed || a.ord - b.ord)
+    : entrants;
+  const sl = [];
+  list.forEach((e, i) => { sl.push(e.id); if (i < byes) sl.push(null); });
+  const m = [];
+  for (let i = 0; i < pw; i += 2) m.push({ r: 0, i: i / 2, a: sl[i], b: sl[i + 1] });
+  for (let r = 1, c = pw / 4; c >= 1; r++, c /= 2)
+    for (let i = 0; i < c; i++) m.push({ r, i, a: null, b: null });
+  m.filter(x => x.r === 0 && !x.b).forEach(x => {
+    x.bye = 1; x.w = x.a; x.sa = 0; x.sb = 0;
+    const nx = m.find(y => y.r === 1 && y.i === (x.i >> 1));
+    if (nx) nx[x.i % 2 ? 'b' : 'a'] = x.a;
+  });
+  if (!seq) m.forEach(x => { if (x.a && x.b && !x.w) x.readyAt = now; });
+  return { m, byes: list.slice(0, byes).map(e => e.id) };
+}
+
 module.exports = async (req, res) => {
   try {
     if (!SU || !SK) return res.status(501).json({ error: 'Serviço ainda não configurado na Vercel (SUPABASE_URL / SUPABASE_SERVICE_KEY).' });
@@ -110,6 +169,111 @@ module.exports = async (req, res) => {
         return res.status(400).json({ error: 'Esse campeonato vai só até ' + E[t.eloMax] + ' — seu elo (' + p.elo + ') está acima da faixa.' });
       const r = await patch(`profiles?id=eq.${encodeURIComponent(uid)}`, { joined: [...(p.joined || []), tid] });
       if (!r.ok) throw new Error('Não consegui salvar a inscrição (' + r.status + ').');
+      // ordem de inscrição (desempate do bye): fica no próprio campeonato.
+      // Se falhar, a inscrição vale do mesmo jeito — o desempate cai no
+      // fallback (conta mais antiga) na hora de iniciar.
+      t.joinOrder = t.joinOrder || [];
+      if (!t.joinOrder.includes(uid)) {
+        t.joinOrder.push(uid);
+        await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t }).catch(() => {});
+      }
+      return res.json({ ok: true });
+    }
+
+    if (act === 'startT') {
+      const p = await getP(uid);
+      if (!p || !p.is_admin) return res.status(403).json({ error: 'Só o organizador inicia o campeonato.' });
+      const tid = String(b.tid || '');
+      const t = await getT(tid);
+      if (!t) return res.status(404).json({ error: 'Campeonato não encontrado.' });
+      if (t.status !== 'open') return res.status(400).json({ error: 'Esse campeonato já foi iniciado (ou já encerrou).' });
+      const pago = u => (t.paid && t.paid[u]) || !t.fee;
+      let entrants, profs = null;
+      if (t.mode === '5v5') {
+        const teams = await rows('teams?select=id,data');
+        const byId = {};
+        teams.forEach(r => { byId[r.id] = r.data || {}; });
+        entrants = (t.teams || []).filter(pago).map((id, i) => ({
+          id, seed: (byId[id] || {}).pts || 1000, ord: i // t.teams já é ordem de inscrição
+        }));
+      } else {
+        profs = await rows('profiles?select=*');
+        const jo = t.joinOrder || [];
+        // quem se inscreveu antes de existir joinOrder não está na lista:
+        // entra antes de quem tem registro, ordenado pela conta mais antiga
+        // (created_at) — é o melhor dado que existe pra essas inscrições.
+        const antigos = profs.filter(x => (x.joined || []).includes(tid) && pago(x.id) && !jo.includes(x.id))
+          .sort((a, c) => String(a.created_at || '').localeCompare(String(c.created_at || '')));
+        const ordAntigo = {};
+        antigos.forEach((x, i) => { ordAntigo[x.id] = i; });
+        entrants = profs.filter(x => (x.joined || []).includes(tid) && pago(x.id)).map(x => ({
+          id: x.id,
+          seed: ptOf(x, t.div || dOf(x)),
+          ord: jo.includes(x.id) ? 10000 + jo.indexOf(x.id) : ordAntigo[x.id]
+        }));
+      }
+      if (entrants.length < 2)
+        return res.status(400).json({ error: t.mode === '5v5'
+          ? 'É preciso no mínimo 2 times inscritos' + (t.fee ? ' com Pix confirmado' : '') + ' pra iniciar.'
+          : 'É preciso no mínimo 2 inscritos' + (t.fee ? ' com Pix confirmado' : '') + ' pra iniciar.' });
+      const { m, byes } = buildBracket(entrants, t.seq, Date.now());
+      t.m = m;
+      t.status = 'run';
+      const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
+      if (!r.ok) throw new Error('Não consegui iniciar o campeonato (' + r.status + ').');
+      if (t.mode !== '5v5') {
+        // contador de campeonatos disputados (igual ao botão antigo)
+        const byId = {};
+        (profs || []).forEach(x => { byId[x.id] = x; });
+        const estreantes = new Set(entrants.filter(e => ((byId[e.id] || {}).champs || 0) === 0).map(e => e.id));
+        for (const e of entrants)
+          await patch(`profiles?id=eq.${encodeURIComponent(e.id)}`, { champs: ((byId[e.id] || {}).champs || 0) + 1 }).catch(() => {});
+        // indique um amigo: 1º campeonato do indicado credita o indicador
+        try {
+          const soc = (await getSetting('social')) || {};
+          soc.refs = soc.refs || {}; soc.credited = soc.credited || {}; soc.counts = soc.counts || {};
+          let mudou = false;
+          for (const e of entrants) {
+            const ref = soc.refs[e.id];
+            if (ref && ref !== e.id && !soc.credited[e.id] && estreantes.has(e.id)) {
+              soc.credited[e.id] = ref;
+              soc.counts[ref] = (soc.counts[ref] || 0) + 1;
+              mudou = true;
+            }
+          }
+          if (mudou) await setSetting('social', soc);
+        } catch (e) { /* crédito é bônus: nunca trava o início */ }
+      }
+      return res.json({ ok: true, n: entrants.length, byes });
+    }
+
+
+    if (act === 'setMain') {
+      const champ = String(b.champ || '').trim();
+      if (champ && !CHAMPS.includes(champ)) return res.status(400).json({ error: 'Escolha um campeão da lista.' });
+      const soc = (await getSetting('social')) || {};
+      soc.mains = soc.mains || {};
+      if (champ) soc.mains[uid] = champ; else delete soc.mains[uid];
+      const r = await setSetting('social', soc);
+      if (!r.ok) throw new Error('Não consegui salvar o campeão main (' + r.status + ').');
+      return res.json({ ok: true, champ });
+    }
+
+    if (act === 'setRef') {
+      const ref = String(b.ref || '');
+      if (!ref || ref === uid) return res.status(400).json({ error: 'Você não pode se indicar.' });
+      const p = await getP(uid);
+      if (!p) return res.status(400).json({ error: 'Crie seu perfil primeiro.' });
+      if ((p.champs || 0) > 0) return res.status(400).json({ error: 'Indicação só vale antes do seu primeiro campeonato.' });
+      const rp = await getP(ref);
+      if (!rp || !rp.riot) return res.status(400).json({ error: 'Quem te indicou não foi encontrado — confira o Riot ID.' });
+      const soc = (await getSetting('social')) || {};
+      soc.refs = soc.refs || {}; soc.credited = soc.credited || {};
+      if (soc.refs[uid] || soc.credited[uid]) return res.status(400).json({ error: 'Você já registrou quem te indicou.' });
+      if (soc.refs[ref] === uid) return res.status(400).json({ error: 'Indicação mútua não vale.' });
+      soc.refs[uid] = ref;
+      const r = await setSetting('social', soc);
+      if (!r.ok) throw new Error('Não consegui salvar a indicação (' + r.status + ').');
       return res.json({ ok: true });
     }
 
@@ -135,6 +299,28 @@ module.exports = async (req, res) => {
       const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
       if (!r.ok) throw new Error('Não consegui salvar as vagas (' + r.status + ').');
       return res.json({ ok: true, size, inscritos });
+    }
+
+    if (act === 'setEloRange') {
+      const p = await getP(uid);
+      if (!p || !p.is_admin) return res.status(403).json({ error: 'Só o organizador altera a faixa de elo.' });
+      const tid = String(b.tid || '');
+      const t = await getT(tid);
+      if (!t) return res.status(404).json({ error: 'Campeonato não encontrado.' });
+      if (t.mode === '5v5') return res.status(400).json({ error: 'Faixa de elo é só pra campeonato X1.' });
+      if (t.status !== 'open') return res.status(400).json({ error: 'Só dá pra mudar a faixa de elo com as inscrições abertas (antes de iniciar).' });
+      const norm = v => (v == null || v === '' ? null : Number(v));
+      const eloMin = norm(b.eloMin), eloMax = norm(b.eloMax);
+      const ok = v => v == null || (Number.isInteger(v) && v >= 0 && v < E.length);
+      if (!ok(eloMin) || !ok(eloMax))
+        return res.status(400).json({ error: 'Faixa de elo inválida.' });
+      if (eloMin != null && eloMax != null && eloMin > eloMax)
+        return res.status(400).json({ error: 'Elo mínimo maior que o máximo — confere a faixa.' });
+      t.eloMin = eloMin;
+      t.eloMax = eloMax;
+      const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
+      if (!r.ok) throw new Error('Não consegui salvar a faixa de elo (' + r.status + ').');
+      return res.json({ ok: true, eloMin, eloMax });
     }
 
     if (act === 'palpite') {
@@ -243,3 +429,6 @@ module.exports = async (req, res) => {
     res.status(502).json({ error: 'Erro: ' + e.message });
   }
 };
+
+// exportado só pros testes locais do motor de chaveamento
+module.exports.buildBracket = buildBracket;
