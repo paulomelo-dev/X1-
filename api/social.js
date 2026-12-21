@@ -18,6 +18,9 @@
 //   também no servidor, não só na tela. Também guarda a ORDEM de inscrição
 //   dentro do campeonato (t.joinOrder, no jsonb — sem tabela/coluna nova),
 //   que é o desempate do bye.
+// - Editar prazo de inscrição (setDeadline, só admin, campeonato aberto):
+//   muda o prazo (t.deadline, ms) depois da criação, sem recriar o
+//   campeonato nem perder quem já se inscreveu.
 // - Editar faixa de elo (setEloRange, só admin, campeonato X1 aberto):
 //   muda/troca/tira a trava de elo depois da criação, sem recriar o
 //   campeonato nem perder quem já se inscreveu. A inscrição (joinT)
@@ -299,6 +302,22 @@ module.exports = async (req, res) => {
       const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
       if (!r.ok) throw new Error('Não consegui salvar as vagas (' + r.status + ').');
       return res.json({ ok: true, size, inscritos });
+    }
+
+    if (act === 'setDeadline') {
+      const p = await getP(uid);
+      if (!p || !p.is_admin) return res.status(403).json({ error: 'Só o organizador altera o prazo de inscrição.' });
+      const tid = String(b.tid || '');
+      const t = await getT(tid);
+      if (!t) return res.status(404).json({ error: 'Campeonato não encontrado.' });
+      if (t.status !== 'open') return res.status(400).json({ error: 'Só dá pra mudar o prazo com as inscrições abertas (antes de iniciar).' });
+      const deadline = Number(b.deadline);
+      if (!Number.isFinite(deadline) || deadline <= 0)
+        return res.status(400).json({ error: 'Prazo inválido — escolha data e hora.' });
+      t.deadline = Math.round(deadline);
+      const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
+      if (!r.ok) throw new Error('Não consegui salvar o prazo (' + r.status + ').');
+      return res.json({ ok: true, deadline: t.deadline });
     }
 
     if (act === 'setEloRange') {
