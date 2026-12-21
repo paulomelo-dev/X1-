@@ -19,6 +19,7 @@
 // POST {content} -> repassa para o webhook (com @everyone liberado).
 // GET ?status=1 -> {configured: true/false} (nunca devolve a URL).
 const WH=process.env.DISCORD_WEBHOOK_URL;
+const WHA=process.env.DISCORD_WEBHOOK_ANUNCIO_URL;
 module.exports=async(req,res)=>{
   if(req.method==='GET'&&req.query&&req.query.status==='1')return res.json({configured:!!WH});
   if(req.method!=='POST')return res.status(405).json({error:'Método inválido'});
@@ -26,8 +27,9 @@ module.exports=async(req,res)=>{
   try{
     const body=typeof req.body==='string'?JSON.parse(req.body||'{}'):(req.body||{});
     const content=String(body.content||'').slice(0,1800);
+    const url=(body.canal==='anuncio'&&WHA)?WHA:WH;
     if(!content)return res.status(400).json({error:'Mensagem vazia.'});
-    const r=await fetch(WH,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,allowed_mentions:{parse:['everyone']}}),signal:AbortSignal.timeout(8000)});
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,allowed_mentions:{parse:['everyone']}}),signal:AbortSignal.timeout(8000)});
     if(!r.ok)return res.status(502).json({error:'O Discord recusou o envio (HTTP '+r.status+').'});
     return res.json({ok:true});
   }catch(e){return res.status(502).json({error:'Erro ao falar com o Discord: '+e.message})}
