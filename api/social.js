@@ -342,6 +342,47 @@ module.exports = async (req, res) => {
       return res.json({ ok: true, eloMin, eloMax });
     }
 
+    if (act === 'setPrize') {
+      const p = await getP(uid);
+      if (!p || !p.is_admin) return res.status(403).json({ error: 'Só o organizador altera o prêmio.' });
+      const tid = String(b.tid || '');
+      const t = await getT(tid);
+      if (!t) return res.status(404).json({ error: 'Campeonato não encontrado.' });
+      if (t.status !== 'open') return res.status(400).json({ error: 'Só dá pra mudar o prêmio com as inscrições abertas (antes de iniciar).' });
+      const prize = String(b.prize == null ? '' : b.prize).trim().slice(0, 80);
+      t.prize = prize;
+      const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
+      if (!r.ok) throw new Error('Não consegui salvar o prêmio (' + r.status + ').');
+      return res.json({ ok: true, prize });
+    }
+
+    if (act === 'confirmPresence') {
+      const tid = String(b.tid || '');
+      const t = await getT(tid);
+      if (!t) return res.status(404).json({ error: 'Campeonato não encontrado.' });
+      if (t.status !== 'open') return res.status(400).json({ error: 'Confirmação de presença é antes do campeonato iniciar.' });
+      if (!t.start) return res.status(400).json({ error: 'Esse campeonato ainda não tem data/hora de início.' });
+      const agora = Date.now();
+      if (agora < t.start - 24 * 60 * 60 * 1000)
+        return res.status(400).json({ error: 'A confirmação de presença abre 24h antes do início.' });
+      let chave = uid; // só o próprio jogador confirma a si mesmo (uid vem do token)
+      if (t.mode === '5v5') {
+        const teams = await rows('teams?select=id,data');
+        const meu = teams.find(r => (t.teams || []).includes(r.id) && r.data && r.data.cap === uid);
+        if (!meu) return res.status(403).json({ error: 'Só o capitão de time inscrito confirma presença.' });
+        chave = meu.id;
+      } else {
+        const p = await getP(uid);
+        if (!p || !(p.joined || []).includes(tid))
+          return res.status(403).json({ error: 'Só quem está inscrito confirma presença.' });
+      }
+      t.confirm = t.confirm || {};
+      t.confirm[chave] = agora;
+      const r = await patch(`tournaments?id=eq.${encodeURIComponent(tid)}`, { data: t });
+      if (!r.ok) throw new Error('Não consegui salvar a confirmação (' + r.status + ').');
+      return res.json({ ok: true, confirm: t.confirm });
+    }
+
     if (act === 'palpite') {
       const tid = String(b.tid || '');
       const t = await getT(tid);
