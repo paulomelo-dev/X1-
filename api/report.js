@@ -57,6 +57,34 @@ const saveTeam = (id, data) => fetch(`${SU}/rest/v1/teams?id=eq.${encodeURICompo
   method: 'PATCH', headers: H, body: JSON.stringify({ data })
 });
 
+// Propaga vagas vazias (W.O. duplo / remoção sem adversário): quem está
+// sozinho na fase seguinte avança por W.O. (sem pontos/vitória, igual bye);
+// se os dois lados da fase seguinte estão vazios, ela também vira W.O. duplo
+// e propaga. Final com W.O. duplo: campeonato encerra SEM campeão.
+function settle(t){
+  let mudou=true;
+  while(mudou){mudou=false;
+    const R=Math.max(...t.m.map(x=>x.r));
+    for(const m of t.m){
+      if(m.w||m.doneWo||m.bye)continue;
+      const eA=!!m.emptyA,eB=!!m.emptyB;
+      if(eA&&eB){m.doneWo=1;m.sa=0;m.sb=0;mudou=true;propagaVazio(t,m,R)}
+      else if(eA&&m.b){m.w=m.b;m.woAdvance=1;m.sa=0;m.sb=0;mudou=true;avanca(t,m,R)}
+      else if(eB&&m.a){m.w=m.a;m.woAdvance=1;m.sa=0;m.sb=0;mudou=true;avanca(t,m,R)}
+    }
+  }
+}
+function avanca(t,m,R){
+  if(m.r==R){t.status='done';t.champ=m.w;t.end=Date.now();return}
+  const nx=t.m.find(y=>y.r==m.r+1&&y.i==(m.i>>1));
+  if(nx){nx[m.i%2?'b':'a']=m.w;if(!t.seq&&nx.a&&nx.b&&!nx.w&&!nx.doneWo)nx.readyAt=Date.now()}
+}
+function propagaVazio(t,m,R){
+  if(m.r==R){t.status='done';t.champ=null;t.end=Date.now();return}
+  const nx=t.m.find(y=>y.r==m.r+1&&y.i==(m.i>>1));
+  if(nx)nx[m.i%2?'emptyB':'emptyA']=1;
+}
+
 // Aplica o resultado igual ao botão manual do Admin: pontos Elo (K=32),
 // avança o vencedor na chave, coroa o campeão na final.
 async function applyResult(tid, t, k, sa, sb) {
@@ -107,6 +135,7 @@ async function applyResult(tid, t, k, sa, sb) {
       if (!t.seq && nx.a && nx.b && !nx.w) nx.readyAt = Date.now();
     }
   }
+  settle(t);
   await saveT(tid, t);
   return { tid, k, champ: m.r == R };
 }
@@ -226,13 +255,19 @@ module.exports = async (req, res) => {
     }
 
     if (act === 'report') {
-      if (!isPlayer) return res.status(403).json({ error: who + ' informa o resultado.' });
+      const meR = await getP(uid);
+      const isAdm = !!(meR && meR.is_admin);
+      if (!isPlayer && !isAdm) return res.status(403).json({ error: who + ' informa o resultado.' });
       if (m.w) return res.status(400).json({ error: 'Confronto já encerrado.' });
       if (!m.a || !m.b) return res.status(400).json({ error: 'Confronto ainda não está pronto.' });
       if (rep) return res.status(400).json({ error: rep.by === side ? 'Você já informou este resultado — aguardando o adversário.' : 'O adversário já informou o resultado — confirme ou conteste.' });
       const sa = +b.sa, sb = +b.sb;
       if (Math.max(sa, sb) !== need || Math.min(sa, sb) >= need || sa < 0 || sb < 0)
         return res.status(400).json({ error: 'Placar inválido: o vencedor precisa de ' + need + ' vitória(s).' });
+      if (isAdm) { // organizador lança direto, sem print e sem espera de confirmação
+        const a = await applyResult(tid, t, k, sa, sb);
+        return res.json({ ok: true, applied: a ? [a] : [], admin: true });
+      }
       if (!b.print) return res.status(400).json({ error: 'Anexe o print da tela final da partida.' });
       const url = await uploadPrint(tid, k, String(b.print));
       t.reports[k] = { by: side, sa, sb, print: url, at: Date.now(), st: 'pend' };
@@ -265,6 +300,53 @@ module.exports = async (req, res) => {
         return res.status(400).json({ error: 'Placar inválido: o vencedor precisa de ' + need + ' vitória(s).' });
       const a = await applyResult(tid, t, k, sa, sb);
       return res.json({ ok: true, applied: a ? [a] : [] });
+    }
+
+    if (act === 'woDouble' || act === 'removePlayer' || act === 'substitute') {
+      const me = await getP(uid);
+      if (!me || !me.is_admin) return res.status(403).json({ error: 'Só o organizador faz isso.' });
+      if (t.status !== 'run') return res.status(400).json({ error: 'Campeonato não está em andamento.' });
+      if (m.w || m.doneWo || m.bye) return res.status(400).json({ error: 'Confronto já encerrado.' });
+      if (rep) return res.status(400).json({ error: 'Há resultado informado neste confronto — resolva/recuse ele antes.' });
+      if (act === 'woDouble') {
+        if (!m.a || !m.b) return res.status(400).json({ error: 'W.O. duplo é pra confronto com os dois lados definidos.' });
+        m.doneWo = 1; m.sa = 0; m.sb = 0; // os dois fora, sem pontos de vitória
+        propagaVazio(t, m, R); settle(t);
+        await saveT(tid, t);
+        return res.json({ ok: true, woDouble: true, champ: t.status === 'done' ? t.champ : undefined });
+      }
+      const sideKey = b.side === 'b' ? 'b' : 'a';
+      if (!m[sideKey]) return res.status(400).json({ error: 'Esse lado do confronto está vazio.' });
+      if (act === 'removePlayer') {
+        const outro = sideKey === 'a' ? m.b : m.a;
+        if (outro) { // adversário avança por W.O. (pontos normais de W.O.)
+          const a = await applyResult(tid, t, k, sideKey === 'b' ? need : 0, sideKey === 'a' ? need : 0);
+          return res.json({ ok: true, applied: a ? [a] : [], wo: true });
+        }
+        m[sideKey] = null; m[sideKey === 'a' ? 'emptyA' : 'emptyB'] = 1;
+        settle(t); await saveT(tid, t);
+        return res.json({ ok: true, wo: true });
+      }
+      // substitute: troca jogador/time de confronto ainda não jogado
+      const novo = String(b.novo || '');
+      if (!novo || novo === m.a || novo === m.b) return res.status(400).json({ error: 'Escolha outro jogador pra substituir.' });
+      if (t.m.some(x => x.a === novo || x.b === novo))
+        return res.status(400).json({ error: 'Esse jogador já está na chave deste campeonato.' });
+      if (t.mode === '5v5') {
+        const tm = await getTeam(novo);
+        if (!tm) return res.status(400).json({ error: 'Time não encontrado.' });
+      } else {
+        const np = await getP(novo);
+        if (!np || !np.riot) return res.status(400).json({ error: 'Jogador não encontrado (precisa ter perfil com Riot ID).' });
+        if (!(np.joined || []).includes(tid))
+          await patchP(novo, { joined: [...(np.joined || []), tid] });
+      }
+      const velho = m[sideKey];
+      m[sideKey] = novo;
+      if (t.checkins && t.checkins[k]) { delete t.checkins[k][velho]; }
+      if (t.seq) delete m.readyAt; else if (m.a && m.b) m.readyAt = Date.now();
+      await saveT(tid, t);
+      return res.json({ ok: true, substituted: true });
     }
 
     res.status(400).json({ error: 'Ação inválida' });
