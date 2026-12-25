@@ -67,7 +67,7 @@ const dcAuto=async (txt,canal)=>{try{const r=await fetch('/api/discord',{method:
 const dcAutoIfOn=async (txt,canal)=>{if(!(S.discord||{}).auto)return{ok:false,why:'auto desligado'};return dcAuto(txt,canal)};
 const dcShareCamp=async id=>{const t=T[id];if(!t)return;const is5=t.mode=='5v5',dt=t.start?new Date(t.start):null;
 const txt='@everyone\n🏆 INSCRIÇÕES ABERTAS — '+t.name+' ('+(is5?'5v5 · Times':'X1')+')\n'+(dt?'📅 Começa '+dt.toLocaleString('pt-BR')+'\n':'')+'🎟️ '+t.size+' vagas'+(t.fee?' · inscrição R$ '+t.fee:' · inscrição grátis')+(t.prize?'\n💰 Prêmio: '+t.prize:'')+(is5?'\n👑 Capitão inscreve o time no site':'')+'\n🌐 '+SITE+'#/camp';
-const r=await dcAuto(txt);if(r&&r.ok){msg='✓ Campeonato compartilhado no Discord!';draw()}else dcPost(txt)};
+const r=await dcAuto(txt,'anuncio');if(r&&r.ok){msg='✓ Campeonato compartilhado no Discord!';draw()}else dcPost(txt)};
 const setDcAuto=m=>W(async()=>{const r=await sb.from('settings').upsert({key:'discord',value:{auto:!!m,hallCh:dcHallCh()}});if(r.error)throw r.error;await load()});
 const setDcHall=()=>W(async()=>{const el=document.getElementById('dcHallCh');const id=(el?el.value:'').replace(/\D/g,'');if(!id||id.length<15)throw new Error('ID do canal inválido — no Discord, toque com o botão direito no #hall-da-fama e use Copiar ID do canal, depois cole aqui.');const r=await sb.from('settings').upsert({key:'discord',value:{auto:!!(S.discord||{}).auto,hallCh:id}});if(r.error)throw r.error;msg='✓ Canal #hall-da-fama salvo — o botão “Postar no Discord” já abre direto nele.';await load()});
 const dcTest=()=>W(async()=>{msg='';const r=await dcAuto('🔔 Teste — Caverna League: o envio automático de resultados para o #hall-da-fama está funcionando.');msg=r.ok?'✓ Teste enviado para o #hall-da-fama!':('⚠️ Teste falhou: '+(r.why||'')+' — confira a variável DISCORD_WEBHOOK_URL na Vercel.');draw()});
@@ -454,7 +454,7 @@ const nA=Math.round(ra+32*(1-ea)),nB=Math.max(0,Math.round(rb-32*(1-ea)));m.dW=n
 await PD(m.w).update({w:(pa.w||0)+1,pts:{...(pa.pts||{}),[da]:nA}});
 await PD(lo).update({l:(pb.l||0)+1,pts:{...(pb.pts||{}),[db_]:nB}});
 if(m.r==R){t.status='done';t.champ=m.w;t.end=Date.now();await PD(m.w).update({titles:(pa.titles||0)+1})}else{const nx=t.m.find(y=>y.r==m.r+1&&y.i==m.i>>1);nx[m.i%2?'b':'a']=m.w}
-await TD(id).set(t);const dtxt=m.r==R?dcHallMsg(id):dcMatchMsg(id,k);const ar=await dcAutoIfOn(dtxt,'anuncio');msg=ar.ok?'✓ Resultado salvo e postado no #hall-da-fama!':(ar.why=='auto desligado'?'✓ Resultado salvo. Toque em “Postar no Discord” no Hall da Fama para avisar o servidor.':'✓ Resultado salvo, mas o envio automático falhou ('+ar.why+'). Use “Postar no Discord” no Hall da Fama.');draw()});
+await TD(id).set(t);const dtxt=m.r==R?dcHallMsg(id):dcMatchMsg(id,k);const ar=await dcAutoIfOn(dtxt);msg=ar.ok?'✓ Resultado salvo e postado no #hall-da-fama!':(ar.why=='auto desligado'?'✓ Resultado salvo. Toque em “Postar no Discord” no Hall da Fama para avisar o servidor.':'✓ Resultado salvo, mas o envio automático falhou ('+ar.why+'). Use “Postar no Discord” no Hall da Fama.');draw()});
 let lay;try{lay=localStorage.getItem('lay')}catch(e){}lay=lay||(innerWidth>=900?'pc':'cel');
 const applyLay=()=>{document.documentElement.dataset.lay=lay;$('lt').textContent=lay=='pc'?'Ver modo celular':'Ver modo PC'},setLay=()=>{lay=lay=='pc'?'cel':'pc';try{localStorage.setItem('lay',lay)}catch(e){}applyLay()};
 let th;try{th=localStorage.getItem('th')}catch(e){}th=th||'dark';
