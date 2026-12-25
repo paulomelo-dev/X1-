@@ -14,6 +14,7 @@
 //   que fica só nas variáveis de ambiente da Vercel.
 const SU = process.env.SUPABASE_URL, SK = process.env.SUPABASE_SERVICE_KEY;
 const MAX_ROSTER = 7, MIN_ROSTER = 5;
+const ST = require('./_strikes');
 const H = { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' };
 
 const rows = async path => {
@@ -222,6 +223,9 @@ module.exports = async (req, res) => {
       t.teams = t.teams || [];
       if (act === 'joinT') {
         if (t.teams.includes(myTeamId)) return res.status(400).json({ error: 'Seu time já está inscrito.' });
+        const sdb = { getSetting: async k => { const j = await rows(`settings?key=eq.${encodeURIComponent(k)}&select=value`); return j[0] ? j[0].value : null; } };
+        const blk = ST.bloqueio(t, await ST.getRec(sdb, uid), Date.now());
+        if (blk) return res.status(403).json({ error: blk });
         if ((myTeam.members || []).length < MIN_ROSTER)
           return res.status(400).json({ error: 'Elenco incompleto: precisa de pelo menos ' + MIN_ROSTER + ' jogadores (vocês têm ' + (myTeam.members || []).length + '). Convide mais gente em Meu perfil → Meu time.' });
         if (t.size && t.teams.length >= t.size) return res.status(400).json({ error: 'Vagas esgotadas — ' + t.teams.length + '/' + t.size + ' times inscritos.' });

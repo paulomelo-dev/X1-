@@ -50,6 +50,7 @@
 const SU = process.env.SUPABASE_URL, SK = process.env.SUPABASE_SERVICE_KEY;
 const E = ['Ferro', 'Bronze', 'Prata', 'Ouro', 'Platina', 'Esmeralda', 'Diamante', 'Mestre+'];
 const CHAMPS = ["Aatrox", "Ahri", "Akali", "Akshan", "Alistar", "Ambessa", "Amumu", "Anivia", "Annie", "Aphelios", "Ashe", "Aurelion Sol", "Aurora", "Azir", "Bard", "Bel'Veth", "Blitzcrank", "Brand", "Braum", "Briar", "Caitlyn", "Camille", "Cassiopeia", "Cho'Gath", "Corki", "Darius", "Diana", "Dr. Mundo", "Draven", "Ekko", "Elise", "Evelynn", "Ezreal", "Fiddlesticks", "Fiora", "Fizz", "Galio", "Gangplank", "Garen", "Gnar", "Gragas", "Graves", "Gwen", "Hecarim", "Heimerdinger", "Hwei", "Illaoi", "Irelia", "Ivern", "Janna", "Jarvan IV", "Jax", "Jayce", "Jhin", "Jinx", "K'Sante", "Kai'Sa", "Kalista", "Karma", "Karthus", "Kassadin", "Katarina", "Kayle", "Kayn", "Kennen", "Kha'Zix", "Kindred", "Kled", "Kog'Maw", "LeBlanc", "Lee Sin", "Leona", "Lillia", "Lissandra", "Lucian", "Lulu", "Lux", "Malphite", "Malzahar", "Maokai", "Master Yi", "Mel", "Milio", "Miss Fortune", "Mordekaiser", "Morgana", "Naafiri", "Nami", "Nasus", "Nautilus", "Neeko", "Nidalee", "Nilah", "Nocturne", "Nunu e Willump", "Olaf", "Orianna", "Ornn", "Pantheon", "Poppy", "Pyke", "Qiyana", "Quinn", "Rakan", "Rammus", "Rek'Sai", "Rell", "Renata Glasc", "Renekton", "Rengar", "Riven", "Rumble", "Ryze", "Samira", "Sejuani", "Senna", "Seraphine", "Sett", "Shaco", "Shen", "Shyvana", "Singed", "Sion", "Sivir", "Skarner", "Smolder", "Sona", "Soraka", "Swain", "Sylas", "Syndra", "Tahm Kench", "Taliyah", "Talon", "Taric", "Teemo", "Thresh", "Tristana", "Trundle", "Tryndamere", "Twisted Fate", "Twitch", "Udyr", "Urgot", "Varus", "Vayne", "Veigar", "Vel'Koz", "Vex", "Vi", "Viego", "Viktor", "Vladimir", "Volibear", "Warwick", "Wukong", "Xayah", "Xerath", "Xin Zhao", "Yasuo", "Yone", "Yorick", "Yuumi", "Yunara", "Zac", "Zed", "Zeri", "Ziggs", "Zilean", "Zoe", "Zyra"];
+const ST = require('./_strikes');
 const H = { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' };
 
 const rows = async path => {
@@ -66,6 +67,7 @@ const setSetting = (key, value) => fetch(SU + '/rest/v1/settings', {
   method: 'POST', headers: { ...H, Prefer: 'resolution=merge-duplicates' },
   body: JSON.stringify({ key, value })
 });
+const strikeDb = { getSetting, setSetting, getP, patchP: (id, o) => patch(`profiles?id=eq.${encodeURIComponent(id)}`, o) };
 
 // segunda-feira (00:00 local do servidor, UTC) da semana de um timestamp
 const weekKey = ts => {
@@ -159,6 +161,8 @@ module.exports = async (req, res) => {
       const p = await getP(uid);
       if (!p || !p.riot) return res.status(400).json({ error: 'Crie seu perfil com Riot ID primeiro.' });
       if ((p.joined || []).includes(tid)) return res.status(400).json({ error: 'Você já está inscrito.' });
+      const blk = ST.bloqueio(t, await ST.getRec(strikeDb, uid), Date.now());
+      if (blk) return res.status(403).json({ error: blk });
       if (t.size) {
         const profs = await rows('profiles?select=joined');
         const inscritos = profs.filter(x => (x.joined || []).includes(tid)).length;
@@ -448,6 +452,29 @@ module.exports = async (req, res) => {
       const r = await setSetting('clips', cur);
       if (!r.ok) throw new Error('Não consegui salvar (' + r.status + ').');
       return res.json({ ok: true });
+    }
+
+    if (act === 'strikeAdd' || act === 'strikeRemove' || act === 'strikeClear') {
+      const p = await getP(uid);
+      if (!p || !p.is_admin) return res.status(403).json({ error: 'Só o organizador mexe em strikes.' });
+      const alvo = String(b.uid || '');
+      const ap = await getP(alvo);
+      if (!ap || !ap.riot) return res.status(400).json({ error: 'Jogador não encontrado.' });
+      if (act === 'strikeAdd') {
+        const r = await ST.addStrike(strikeDb, alvo, { reason: 'manual' });
+        return res.json({ ok: true, total: r.total });
+      }
+      const all = (await getSetting('strikes')) || {}; all.byUid = all.byUid || {};
+      const rec = all.byUid[alvo] || (all.byUid[alvo] = { list: [] });
+      if (act === 'strikeClear') { rec.list = []; delete rec.premUntil; delete rec.suspUntil; }
+      else { // perdão: tira 1 strike do registro mais recente
+        const ult = (rec.list || [])[rec.list.length - 1];
+        if (ult) { ult.n = (ult.n || 1) - 1; if (ult.n <= 0) rec.list.pop(); }
+        if (ST.ativos(rec, Date.now()) < 3) delete rec.suspUntil;
+        if (ST.ativos(rec, Date.now()) < 2) delete rec.premUntil;
+      }
+      await setSetting('strikes', all);
+      return res.json({ ok: true, total: ST.ativos(rec, Date.now()) });
     }
 
     if (act === 'seasonClose') {

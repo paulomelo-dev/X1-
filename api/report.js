@@ -30,6 +30,7 @@ const E = ['Ferro','Bronze','Prata','Ouro','Platina','Esmeralda','Diamante','Mes
 const DV = [4,4,3,3,2,2,1,1];
 const dOf = p => (p && p.dv) || DV[E.indexOf(p && p.elo)] || 4;
 const pt = (p, d) => (p && p.pts && p.pts[d]) || 1000;
+const ST = require('./_strikes');
 const H = { apikey: SK, Authorization: 'Bearer ' + SK, 'Content-Type': 'application/json' };
 
 const getT = async id => {
@@ -56,6 +57,18 @@ const getTeam = async id => {
 const saveTeam = (id, data) => fetch(`${SU}/rest/v1/teams?id=eq.${encodeURIComponent(id)}`, {
   method: 'PATCH', headers: H, body: JSON.stringify({ data })
 });
+
+const getSetting = async key => { const r = await fetch(`${SU}/rest/v1/settings?key=eq.${encodeURIComponent(key)}&select=value`, { headers: H }); const j = await r.json().catch(() => null); return j && j[0] ? j[0].value : null; };
+const setSetting = (key, value) => fetch(`${SU}/rest/v1/settings`, { method: 'POST', headers: { ...H, Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ key, value }) });
+const strikeDb = { getSetting, setSetting, getP, patchP };
+// strike no faltoso (5v5: capitão do time); nunca trava o W.O.
+async function strikeWo(tid, t, sideId, reason) {
+  try {
+    let uid = sideId;
+    if (t.mode === '5v5') { const tm = await getTeam(sideId); uid = tm && tm.cap; }
+    if (uid) await ST.addStrike(strikeDb, uid, { tid, reason, confirmou: !!((t.confirm || {})[sideId]) });
+  } catch (e) { /* strike é punição, não pode travar o campeonato */ }
+}
 
 // Propaga vagas vazias (W.O. duplo / remoção sem adversário): quem está
 // sozinho na fase seguinte avança por W.O. (sem pontos/vitória, igual bye);
@@ -208,6 +221,7 @@ module.exports = async (req, res) => {
             const aIn = !!ck[m.a], bIn = !!ck[m.b];
             if (aIn !== bIn) { // só um apareceu: W.O. pro outro
               const a = await applyResult(row.id, t, k, aIn ? need : 0, aIn ? 0 : need);
+              if (a) await strikeWo(row.id, t, aIn ? m.b : m.a, 'wo-checkin');
               if (a) applied.push({ ...a, wo: true });
             }
           }
@@ -311,6 +325,7 @@ module.exports = async (req, res) => {
       if (act === 'woDouble') {
         if (!m.a || !m.b) return res.status(400).json({ error: 'W.O. duplo é pra confronto com os dois lados definidos.' });
         m.doneWo = 1; m.sa = 0; m.sb = 0; // os dois fora, sem pontos de vitória
+        await strikeWo(tid, t, m.a, 'wo-duplo'); await strikeWo(tid, t, m.b, 'wo-duplo');
         propagaVazio(t, m, R); settle(t);
         await saveT(tid, t);
         return res.json({ ok: true, woDouble: true, champ: t.status === 'done' ? t.champ : undefined });
@@ -318,6 +333,7 @@ module.exports = async (req, res) => {
       const sideKey = b.side === 'b' ? 'b' : 'a';
       if (!m[sideKey]) return res.status(400).json({ error: 'Esse lado do confronto está vazio.' });
       if (act === 'removePlayer') {
+        await strikeWo(tid, t, m[sideKey], 'removido-falta');
         const outro = sideKey === 'a' ? m.b : m.a;
         if (outro) { // adversário avança por W.O. (pontos normais de W.O.)
           const a = await applyResult(tid, t, k, sideKey === 'b' ? need : 0, sideKey === 'a' ? need : 0);
